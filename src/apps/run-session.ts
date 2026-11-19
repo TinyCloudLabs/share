@@ -290,6 +290,8 @@ export function createRunPorts(): RunPorts {
             config,
             includeAccountRegistryPermissions: false,
             autoCreateSpace: true,
+            // OpenKey's review names the app from its catalog manifest.
+            presentManifest: true,
             guardApproval: approvals.guard,
             onClient: (created) => { client = created; },
             appName: runnerAppName("TinyCloud Share: ", entry.name),

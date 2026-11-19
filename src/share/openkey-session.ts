@@ -1,6 +1,6 @@
 import { OpenKey, OpenKeyProvider, type AuthResult } from "@openkey/sdk";
 import { authorizationVerdictOf, EXPIRY, verifyEip191MessageSignature, type ClientSession, type SignRequest, type SignResponse } from "@tinycloud/sdk-core";
-import { TinyCloudWeb, type Manifest, type PermissionEntry } from "@tinycloud/web-sdk";
+import { TinyCloudWeb, type Config as TinyCloudWebConfig, type Manifest, type PermissionEntry } from "@tinycloud/web-sdk";
 import type { EIP1193Provider } from "viem";
 import type { SharePublicConfig } from "../email-share/config.js";
 import { defaultEncryptionNetworkForOwner, pathBoundSessionPermissions } from "@tinycloud/share-sdk";
@@ -19,6 +19,9 @@ export interface OpenKeyShareSession {
 }
 
 export type ShareTinyCloud = TinyCloudWeb;
+
+/** The OpenKey client shape the Web SDK signs an OpenKey sign-in through. */
+type OpenKeyAuthorizeClient = NonNullable<TinyCloudWebConfig["openkey"]>["client"];
 
 export const SHARE_APPLICATION_SPACE = "applications";
 export const SHARE_APPLICATION_PREFIX = "xyz.tinycloud.share/";
@@ -298,6 +301,13 @@ export interface SignInWithManifestOptions extends ManifestScope {
    * if the SDK stops keeping one, the wait ends at once.
    */
   readonly waitForAccountRegistrySync?: boolean | { readonly timeoutMs?: number };
+  /**
+   * Sign in through OpenKey's authorization request rather than a plain message signature, so the request carries the
+   * manifest (its name and app id) and OpenKey's review names the app. The SDK builds that from `manifest` and checks
+   * the signed result. OpenKey lets the person leave out a grant it does not mark required; the session then holds only
+   * what they approved. Every other signature (account bootstrap, hosting, runtime grants) is unchanged. Default false.
+   */
+  readonly presentManifest?: boolean;
 }
 
 export interface ManifestSignIn {
@@ -436,6 +446,13 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
     const owner = await ensureOpenKey();
     return guardedApproval(() => explicitOpenKeyApproval(owner, request), { kind: "sign", purpose: request.purpose });
   };
+  // OpenKey's authorization request, for `presentManifest`: the SDK sends it the sign-in SIWE with the manifest attached.
+  const authorizeSignIn: OpenKeyAuthorizeClient = {
+    authorizeTinyCloud: async (request, opts) => {
+      const owner = await ensureOpenKey();
+      return guardedApproval(() => trackWalletApproval(() => owner.openkey.authorizeTinyCloud(request, opts)), { kind: "sign", purpose: "sign-in" });
+    },
+  };
   const preparePermissionRequest = async (permissions: PermissionEntry[]): Promise<void> => {
     if (permissions.length === 0 || tinycloud!.hasPermissions(permissions)) return;
     await ensureOpenKey();
@@ -454,6 +471,7 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
     const hermeticNodeHost = import.meta.env.VITE_SHARE_HERMETIC === "true" ? window.location.origin : undefined;
     const clientConfig = {
       ...(provider === undefined ? {} : { provider }),
+      ...(options.presentManifest === true ? { openkey: { client: authorizeSignIn, mode: "iframe" as const } } : {}),
       signStrategy: { type: "callback" as const, handler: approveSignature },
       ...(hermeticNodeHost === undefined ? {} : { tinycloudHosts: [hermeticNodeHost] }),
       tinycloudFallbackHosts: hermeticNodeHost === undefined ? [config.senderBootstrapNodeOrigin] : null,

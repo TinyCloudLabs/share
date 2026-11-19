@@ -90,6 +90,7 @@ export async function signInToCourier(config: SharePublicConfig, progress: SignI
       hostSpaces: [],
       includeAccountRegistryPermissions: false,
       autoCreateSpace: false,
+      presentManifest: true,
       guardApproval,
       onStatus: progress.status,
       onClient: (created) => { client = created; },
