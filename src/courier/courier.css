@@ -103,3 +103,6 @@
   .cr-consequence { border-left-color: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) { .cr-row-button, .cr-tab { transition: none; } }
+
+/* Inside TinyCloud One's frame (set only once the parent is validated) One supplies the chrome: no second header, footer or skip link. */
+html[data-embed="one"] .skip-link, html[data-embed="one"] .site-shell, html[data-embed="one"] .app-site-footer { display: none; }

@@ -160,6 +160,8 @@ export function connectEmbedded(win: Window, options: EmbeddedOptions = {}): Emb
     },
   });
   if (controller === null) return null;
+  // Hides Share's own header and footer (courier.css); a page that is not under a validated One parent never gets here.
+  win.document.documentElement.dataset["embed"] = "one";
 
   return {
     start(next) {
