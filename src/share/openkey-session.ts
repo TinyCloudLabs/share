@@ -406,11 +406,15 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
       // A new sender cannot resolve a signed location record before its first
       // session exists. Use the explicitly configured owner-node choice only
       // for that bootstrap; addressed recipients never receive this fallback.
-      tinycloudFallbackHosts: hermeticNodeHost === undefined ? [config.senderBootstrapNodeOrigin] : null,
+      newUserHost: hermeticNodeHost === undefined ? config.senderBootstrapNodeOrigin : null,
       tinycloudRegistryUrl: hermeticNodeHost === undefined ? config.registryOrigin : null,
       autoDiscoverLocalNode: false,
       autoCreateSpace,
-      autoBootstrapAccount: false,
+      // SDK 3.12 forces includeAccountRegistryPermissions off (and drops the implicit capabilities/read)
+      // when autoBootstrapAccount is false, so a sender that needs the registry permissions has to leave
+      // it on. Courier opts out of the permissions and keeps it off. Share's origin is first-party, so
+      // the SDK never refuses an unregistered owner here.
+      autoBootstrapAccount: includeAccountRegistryPermissions,
       // Opting out also suppresses the SDK's registry sync and this helper's account hosting.
       includeAccountRegistryPermissions,
       domain: options.domain ?? new URL(config.shareOrigin).hostname,

@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// TC-2923: a Courier session whose TinyCloud host is node.tinycloud.xyz (the default
-// sender bootstrap) or tee.node.tinycloud.xyz (pinned key-release calls) must not be
-// blocked by the page's CSP, in the <meta> policy, in both header rules and in the docs.
+// TC-2923: a Courier session whose TinyCloud host is node.tinycloud.xyz or
+// tee.node.tinycloud.xyz must not be blocked by the page's CSP, in the <meta> policy,
+// in both header rules and in the docs. The sender bootstrap default stays tee at this
+// head; this test does not depend on which of the two the config names.
 const page = readFileSync("courier/index.html", "utf8");
 const headers = readFileSync("public/_headers", "utf8");
 const docs = readFileSync("docs/courier-view.md", "utf8");
