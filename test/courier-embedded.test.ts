@@ -293,3 +293,60 @@ describe("kv values: JSON stored as text, and values the SDK already parsed", ()
     await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>(".cr-orders-input")?.value).toBe('{"rule":"ask first"}'));
   });
 });
+
+describe("an empty grant (One holds none of the scope silently) is the normal first open", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  const types = (run: ReturnType<typeof frame>): unknown[] => run.posted.map((entry) => entry.message["type"]);
+  const emptyFor = (run: ReturnType<typeof frame>, index: number) => ({ ...run.grantFor(run.nonceOf(index)), grants: [] });
+  const start = async (run: ReturnType<typeof frame>): Promise<void> => {
+    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 1_000, signIn: () => Promise.reject(new Error("no")), renderBody: (host, markdown) => { host.textContent = markdown; }, now: () => NOW });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(types(run)).toEqual(["tc-embed/hello"]);
+  };
+
+  it("sends one request for the courier scope and keeps waiting for the user, with no timeout, until One grants", async () => {
+    vi.useFakeTimers();
+    const run = frame(mailbox("plain"));
+    await start(run);
+    run.deliver(emptyFor(run, 0));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(types(run)).toEqual(["tc-embed/hello", "tc-embed/request"]);
+    expect(run.posted[1]?.message["permissions"]).toEqual(COURIER_EMBED_SCOPE);
+    // Still the loading page after far longer than the wait: not the signed-out or an expired state.
+    expect(root.querySelector(".auth-button")).toBeNull();
+    expect(root.querySelector(".cr-tabs")).toBeNull();
+    run.deliver(run.grantFor(run.nonceOf(1)));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(root.querySelector(".cr-tabs")).not.toBeNull();
+  });
+
+  it("never asks again after a denial, even if another empty grant arrives", async () => {
+    vi.useFakeTimers();
+    const run = frame(mailbox("plain"));
+    await start(run);
+    run.deliver(emptyFor(run, 0));
+    await vi.advanceTimersByTimeAsync(0);
+    run.deliver({ v: 1, type: "tc-embed/denied", nonce: run.nonceOf(1) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector(".auth-button")?.textContent).toBe("Continue with OpenKey");
+    run.deliver(emptyFor(run, 1));
+    run.deliver(emptyFor(run, 0));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(types(run)).toEqual(["tc-embed/hello", "tc-embed/request"]);
+    expect(root.querySelector(".auth-button")).not.toBeNull();
+  });
+
+  it("an empty re-grant changes nothing while a session is live", async () => {
+    vi.useFakeTimers();
+    const run = frame(mailbox("plain"));
+    await start(run);
+    run.deliver(run.grantFor(run.nonceOf(0)));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(root.querySelector(".cr-tabs")).not.toBeNull();
+    run.deliver(emptyFor(run, 0));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(types(run)).toEqual(["tc-embed/hello"]);
+    expect(root.querySelector(".cr-tabs")).not.toBeNull();
+  });
+});

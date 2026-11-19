@@ -253,10 +253,11 @@ export function mountCourier(root: HTMLElement, deps: CourierDeps): void {
   const embedded = deps.embedded;
   if (embedded === undefined) showSignedOut();
   else {
-    // Until One answers the page keeps its loading state; if nothing comes (One shows no grant when it would have to ask) it shows the signed-out state.
+    // Until One answers the page keeps its loading state; if nothing comes at all it shows the signed-out state. Once One answers (even with an empty grant, which makes it ask the user) the page waits for the user with no timeout.
     const waiting = setTimeout(() => { if (session === undefined) showSignedOut(); }, deps.embeddedWaitMs ?? 10_000);
     embedded.start({
       onSession: (granted) => { clearTimeout(waiting); session = granted; void showSignedIn(granted); },
+      onAnswered: () => { clearTimeout(waiting); },
       onRegranted: () => { reloadSession?.(); },
       onEnded: () => { clearTimeout(waiting); session = undefined; reloadSession = undefined; showSignedOut(); },
     });

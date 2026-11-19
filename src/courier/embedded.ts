@@ -26,6 +26,8 @@ export const COURIER_EMBED_SCOPE: readonly PermissionEntry[] = [
 export interface EmbeddedEvents {
   /** The first usable grant: show the signed-in view. */
   onSession(session: CourierSession): void;
+  /** One answered the hello (a grant, empty or not): it is waiting on the user now, so the page waits too, with no timeout. */
+  onAnswered(): void;
   /** A grant that answers a refused read arrived: load the mailbox again. */
   onRegranted(): void;
   /** Access ended (revoked, refused, or never granted): show the signed-out state. */
@@ -95,6 +97,7 @@ export function connectEmbedded(win: Window, options: EmbeddedOptions = {}): Emb
   let current: DelegatedAccess | undefined;
   let session: CourierSession | undefined;
   let requested = false;
+  let denied = false;
   let stopped = false;
 
   const applyTheme = options.onTheme ?? ((theme: EmbedTheme) => { win.document.documentElement.dataset["theme"] = theme; });
@@ -133,7 +136,10 @@ export function connectEmbedded(win: Window, options: EmbeddedOptions = {}): Emb
     }
     if (stopped) return;
     if (chosen === undefined) {
-      // A grant with no usable agents space: ask once for exactly the courier scope, then give up.
+      // A routine re-grant that holds nothing (One has none of the ceiling silently) changes nothing while a session is live.
+      if (session !== undefined && !requested) return;
+      // The first grant has nothing usable (normal on a first open): ask once for exactly the courier scope. Once denied, only a user action asks again.
+      if (denied) return;
       if (requested) end();
       else { requested = true; controller?.request([...COURIER_EMBED_SCOPE]); }
       return;
@@ -153,8 +159,8 @@ export function connectEmbedded(win: Window, options: EmbeddedOptions = {}): Emb
   const controller: EmbedController | null = startEmbedController({
     win: win as unknown as EmbedWindow,
     handlers: {
-      onGrant: (grant) => { void applyGrant(grant); },
-      onDenied: () => { end(); },
+      onGrant: (grant) => { events?.onAnswered(); void applyGrant(grant); },
+      onDenied: () => { denied = true; end(); },
       onRevoke: () => { end(); },
       onTheme: applyTheme,
     },
@@ -173,7 +179,7 @@ export function connectEmbedded(win: Window, options: EmbeddedOptions = {}): Emb
       }, () => { if (!stopped) end(); });
     },
     accessRefused() {
-      if (current === undefined) return;
+      if (current === undefined || denied) return;
       if (requested) { end(); return; }
       requested = true;
       controller.request([...COURIER_EMBED_SCOPE]);
