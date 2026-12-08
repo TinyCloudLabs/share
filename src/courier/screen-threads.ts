@@ -86,11 +86,15 @@ function body(ctx: ViewContext, parent: HTMLElement, parts: readonly TextPart[],
   observer.observe(host);
 }
 
+export type ThreadSortOrder = "newest" | "oldest";
+
 function messageCard(ctx: ViewContext, peer: string, message: MessageView): HTMLElement {
   const { doc } = ctx;
   const mine = message.side === "me";
   const card = el(doc, "article", `cr-card cr-message ${mine ? "cr-message--mine" : "cr-message--peer"}`);
+  card.dataset.direction = mine ? "sent" : "received";
   const heading = el(doc, "header", "cr-card-head");
+  heading.append(el(doc, "span", `tc-badge cr-badge cr-direction ${mine ? "cr-direction--sent" : "cr-direction--received"}`, mine ? "Sent" : "Received"));
   heading.append(el(doc, "span", "cr-who", mine ? "You (your agent)" : `From ${peer}`));
   heading.append(el(doc, "span", "tc-badge cr-badge", INTENT_LABEL[message.intent] ?? "Message"));
   heading.append(timeElement(doc, ulidTime(message.id), ctx.now()));
@@ -117,8 +121,10 @@ function messageCard(ctx: ViewContext, peer: string, message: MessageView): HTML
 function taskCard(ctx: ViewContext, peer: string, task: TaskView): HTMLElement {
   const { doc } = ctx;
   const mine = task.side === "me";
-  const card = el(doc, "article", "cr-card cr-task");
+  const card = el(doc, "article", `cr-card cr-task ${mine ? "cr-task--mine" : "cr-task--peer"}`);
+  card.dataset.direction = mine ? "sent" : "received";
   const heading = el(doc, "header", "cr-card-head");
+  heading.append(el(doc, "span", `tc-badge cr-badge cr-direction ${mine ? "cr-direction--sent" : "cr-direction--received"}`, mine ? "Your side" : "Peer"));
   heading.append(el(doc, "span", "cr-who", mine ? "Task your agent is working on" : `Task ${peer}'s agent is working on`));
   heading.append(el(doc, "span", `tc-badge cr-badge cr-state cr-state--${task.state.toLowerCase()}`, STATE_LABEL[task.state] ?? "Unknown state"));
   heading.append(timeElement(doc, task.timestamp ?? ulidTime(task.id), ctx.now()));
@@ -153,26 +159,47 @@ function loadFailure(error: unknown): string {
   return "We couldn't load this thread. Try again.";
 }
 
-export function renderThread(ctx: ViewContext, summary: ThreadSummary | { peer: string; threadId: string; subject?: string }, back: () => void): HTMLElement {
+export interface RenderThreadOptions {
+  readonly sortOrder?: ThreadSortOrder;
+  readonly onSortOrderChange?: (order: ThreadSortOrder) => void;
+}
+
+export function renderThread(
+  ctx: ViewContext,
+  summary: ThreadSummary | { peer: string; threadId: string; subject?: string },
+  back: () => void,
+  options: RenderThreadOptions = {},
+): HTMLElement {
   const { doc } = ctx;
+  let sortOrder: ThreadSortOrder = options.sortOrder ?? "newest";
+  let loadedDetail: ThreadDetail | undefined;
+
   const section = el(doc, "section", "cr-screen");
   section.setAttribute("aria-labelledby", "cr-thread-title");
   const head = el(doc, "div", "cr-screen-head");
   const backButton = el(doc, "button", "button button-secondary tc-button tc-button--compact", "All threads"); backButton.type = "button";
   backButton.addEventListener("click", back);
-  head.append(backButton);
+  const sortButton = el(doc, "button", "button button-secondary tc-button tc-button--compact cr-sort-toggle"); sortButton.type = "button";
+  head.append(backButton, sortButton);
   section.append(head);
   const title = el(doc, "h2", "cr-title", summary.subject ?? "Thread"); title.id = "cr-thread-title";
   title.tabIndex = -1;
-  const meta = el(doc, "p", "cr-muted", `A conversation with ${summary.peer}. Your side and theirs, in order.`);
+  const meta = el(doc, "p", "cr-muted");
+  const updateSortUi = (): void => {
+    const newest = sortOrder === "newest";
+    sortButton.textContent = newest ? "Sort: Newest first" : "Sort: Oldest first";
+    sortButton.dataset.sortOrder = sortOrder;
+    sortButton.setAttribute("aria-label", newest ? "Sort: Newest first. Switch to oldest first" : "Sort: Oldest first. Switch to newest first");
+    meta.textContent = `A conversation with ${summary.peer}. Your side and theirs, ${newest ? "newest first" : "oldest first"}.`;
+  };
+  updateSortUi();
   section.append(title, meta);
   const content = el(doc, "div", "cr-thread-content");
   content.setAttribute("aria-busy", "true");
   content.append(el(doc, "p", "cr-muted", "Loading the conversation…"));
   section.append(content);
 
-  void loadThread(ctx.store, summary).then((detail: ThreadDetail) => {
-    if (!section.isConnected) return;
+  const paintDetail = (detail: ThreadDetail): void => {
     content.replaceChildren();
     content.setAttribute("aria-busy", "false");
     if (detail.subject !== "(no subject)") title.textContent = detail.subject;
@@ -185,13 +212,28 @@ export function renderThread(ctx: ViewContext, summary: ThreadSummary | { peer: 
     }
     const list = el(doc, "div", "cr-timeline");
     list.setAttribute("role", "list");
-    list.setAttribute("aria-label", "Messages and tasks, oldest first");
-    for (const item of detail.timeline) {
+    list.setAttribute("aria-label", sortOrder === "newest" ? "Messages and tasks, newest first" : "Messages and tasks, oldest first");
+    const items = sortOrder === "newest" ? [...detail.timeline].reverse() : detail.timeline;
+    for (const item of items) {
       const row = el(doc, "div", "cr-timeline-item"); row.setAttribute("role", "listitem");
       row.append(timelineCard(ctx, summary.peer, item));
       list.append(row);
     }
     content.append(list);
+  };
+
+  sortButton.addEventListener("click", () => {
+    sortOrder = sortOrder === "newest" ? "oldest" : "newest";
+    options.onSortOrderChange?.(sortOrder);
+    updateSortUi();
+    ctx.announcer.say(sortOrder === "newest" ? "Sorted newest first." : "Sorted oldest first.");
+    if (loadedDetail !== undefined) paintDetail(loadedDetail);
+  });
+
+  void loadThread(ctx.store, summary).then((detail: ThreadDetail) => {
+    if (!section.isConnected) return;
+    loadedDetail = detail;
+    paintDetail(detail);
   }, (error: unknown) => {
     content.replaceChildren();
     content.setAttribute("aria-busy", "false");

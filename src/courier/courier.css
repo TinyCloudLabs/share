@@ -48,8 +48,11 @@
 .cr-timeline { display: grid; gap: var(--tc-space-4); }
 .cr-timeline-item { min-width: 0; }
 .cr-card { display: grid; gap: var(--tc-space-3); min-width: 0; padding: var(--tc-space-4); border: 1px solid var(--tc-color-border); border-radius: var(--tc-radius-md); background: var(--tc-color-surface); overflow-wrap: anywhere; }
-.cr-message--peer { border-left: 4px solid var(--tc-color-accent); }
-.cr-message--mine { border-left: 4px solid var(--tc-color-border); }
+.cr-message--peer, .cr-task--peer { margin-inline-end: clamp(0.75rem, 6%, 3.5rem); border-inline-start: 4px solid var(--tc-color-text-muted); }
+.cr-message--mine, .cr-task--mine { margin-inline-start: clamp(0.75rem, 6%, 3.5rem); border-inline-end: 4px solid var(--tc-color-accent); }
+.cr-direction { font-weight: var(--tc-weight-semibold); }
+.cr-direction--sent { background: var(--tc-color-accent); border-color: var(--tc-color-accent); color: var(--tc-color-on-accent); }
+.cr-direction--received { background: var(--tc-color-surface-subtle); border-color: var(--tc-color-border); color: var(--tc-color-text); }
 .cr-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tc-space-2) var(--tc-space-3); }
 .cr-card-title { margin: 0; font-size: 1.1rem; font-weight: 600; }
 .cr-who { font-weight: 600; }
@@ -100,6 +103,7 @@
 @media (forced-colors: active) {
   .cr-tab[aria-selected="true"], .cr-request { border-color: Highlight; }
   .cr-peer-text { border-color: CanvasText; }
-  .cr-consequence { border-left-color: Highlight; }
+  .cr-consequence, .cr-message--mine, .cr-task--mine { border-color: Highlight; }
+  .cr-direction--sent { border-color: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) { .cr-row-button, .cr-tab { transition: none; } }
