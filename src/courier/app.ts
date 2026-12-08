@@ -13,7 +13,7 @@ import { el, status, type ViewContext } from "./dom.js";
 import { isDecidable, type ThreadRef } from "./model.js";
 import { renderNeeds } from "./screen-needs.js";
 import { renderOrders } from "./screen-orders.js";
-import { renderThread, renderThreads } from "./screen-threads.js";
+import { renderThread, renderThreads, type ThreadSortOrder } from "./screen-threads.js";
 import { loadOverview, type Overview } from "./service.js";
 import { signInFailureMessage, type CourierSession, type SignInProgress } from "./session.js";
 import type { SignOutOutcome } from "../share/sender-chrome.js";
@@ -122,6 +122,7 @@ export function mountCourier(root: HTMLElement, deps: CourierDeps): void {
     root.setAttribute("aria-busy", "false");
     let screen: Screen = "threads";
     let thread: ThreadRef & { subject?: string } | undefined;
+    let threadSortOrder: ThreadSortOrder = "newest";
     let overview: Overview | undefined;
     let loadError: string | undefined;
     let loading = false;
@@ -188,7 +189,17 @@ export function mountCourier(root: HTMLElement, deps: CourierDeps): void {
         return;
       }
       if (overview === undefined) { panel.replaceChildren(el(doc, "p", "cr-muted", "Loading your mailbox…")); return; }
-      if (thread !== undefined) { panel.replaceChildren(renderThread(ctx, overview.threads.find((entry) => entry.peer === thread?.peer && entry.threadId === thread.threadId) ?? thread, () => { thread = undefined; paint(); })); return; }
+      if (thread !== undefined) {
+        panel.replaceChildren(
+          renderThread(
+            ctx,
+            overview.threads.find((entry) => entry.peer === thread?.peer && entry.threadId === thread.threadId) ?? thread,
+            () => { thread = undefined; paint(); },
+            { sortOrder: threadSortOrder, onSortOrderChange: (order) => { threadSortOrder = order; } },
+          ),
+        );
+        return;
+      }
       panel.replaceChildren(screen === "threads" ? renderThreads(ctx, overview) : screen === "needs" ? renderNeeds(ctx, overview) : renderOrders(ctx, overview));
     };
 

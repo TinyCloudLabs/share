@@ -542,6 +542,65 @@ describe("Thread", () => {
     expect(root.querySelector(".cr-state--auth_required")?.textContent).toBe("Waiting for you to approve");
     expect(root.querySelector("img, script")).toBeNull();
   });
+
+  it("defaults to newest first, toggles sort order, and clearly distinguishes sent vs received", async () => {
+    const MSG_1 = "01J9ZC4K7T3QZ5W6M8R2N1B020";
+    const MSG_2 = "01J9ZC4K7T3QZ5W6M8R2N1B021";
+    const MSG_3 = "01J9ZC4K7T3QZ5W6M8R2N1B025";
+    const files: Record<string, unknown> = {
+      ...baseFiles(),
+      [keys.thread("me", "hunter", THREAD, "msg", MSG_2)]: { messageId: MSG_2, contextId: THREAD, role: "ROLE_AGENT", parts: [{ text: "Looking into it now.", mediaType: "text/markdown" }], referenceTaskIds: [], metadata: { [EXT]: { intent: "answer" } } },
+      [keys.thread("me", "hunter", THREAD, "msg", MSG_3)]: { messageId: MSG_3, contextId: THREAD, role: "ROLE_AGENT", parts: [{ text: "Latest reply from our side.", mediaType: "text/markdown" }], referenceTaskIds: [], metadata: { [EXT]: { intent: "update" } } },
+    };
+    await open(fakeStore(files));
+    root.querySelector<HTMLButtonElement>(".cr-row-button")!.click();
+    await vi.waitFor(() => expect(root.querySelectorAll(".cr-timeline-item")).toHaveLength(4));
+
+    const sortButton = root.querySelector<HTMLButtonElement>(".cr-sort-toggle")!;
+    expect(sortButton.dataset.sortOrder).toBe("newest");
+    expect(sortButton.textContent).toBe("Sort: Newest first");
+    expect(root.querySelector(".cr-timeline")?.getAttribute("aria-label")).toBe("Messages and tasks, newest first");
+
+    const cards = () => [...root.querySelectorAll<HTMLElement>(".cr-timeline-item .cr-card")];
+    const bodies = () => cards().map((card) => card.querySelector(".cr-body")?.textContent ?? card.querySelector(".cr-who")?.textContent);
+    // Newest first: MSG_3 -> TASK -> MSG_2 -> MSG_1
+    expect(bodies()).toEqual([
+      "Latest reply from our side.",
+      "Task your agent is working on",
+      "Looking into it now.",
+      "# Please merge",
+    ]);
+
+    // Sent vs received cues on messages
+    const first = cards()[0]!;
+    expect(first.dataset.direction).toBe("sent");
+    expect(first.classList.contains("cr-message--mine")).toBe(true);
+    expect(first.querySelector(".cr-direction--sent")?.textContent).toBe("Sent");
+
+    const last = cards()[3]!;
+    expect(last.dataset.direction).toBe("received");
+    expect(last.classList.contains("cr-message--peer")).toBe(true);
+    expect(last.querySelector(".cr-direction--received")?.textContent).toBe("Received");
+
+    // Toggle to oldest first
+    sortButton.click();
+    expect(sortButton.dataset.sortOrder).toBe("oldest");
+    expect(sortButton.textContent).toBe("Sort: Oldest first");
+    expect(root.querySelector(".cr-timeline")?.getAttribute("aria-label")).toBe("Messages and tasks, oldest first");
+    expect(bodies()).toEqual([
+      "# Please merge",
+      "Looking into it now.",
+      "Task your agent is working on",
+      "Latest reply from our side.",
+    ]);
+
+    // Preference persists in tab memory across closing and reopening a thread without touching browser storage
+    root.querySelector<HTMLButtonElement>(".cr-screen-head button")!.click();
+    root.querySelector<HTMLButtonElement>(".cr-row-button")!.click();
+    await vi.waitFor(() => expect(root.querySelectorAll(".cr-timeline-item")).toHaveLength(4));
+    expect(root.querySelector<HTMLButtonElement>(".cr-sort-toggle")?.dataset.sortOrder).toBe("oldest");
+    expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]);
+  });
 });
 
 describe("Orders", () => {
