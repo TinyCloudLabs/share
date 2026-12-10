@@ -32,7 +32,7 @@ vi.mock("../src/share/openkey-session.js", () => ({
     window.localStorage.setItem("tinycloud-share-library-active-address", "0x1234567890abcdef1234567890abcdef12345678");
     window.localStorage.setItem("tinycloud-share-library-0x1234567890abcdef1234567890abcdef12345678", JSON.stringify({ expiresAt: new Date(Date.now() + 86_400_000).toISOString() }));
     return {
-      vault: { unlock: async () => ({ ok: true, data: undefined }) },
+      vault: {},
       hasPermissions: () => false,
       getEncryptionNetwork: async () => null,
       requestPermissions: async () => { state.networkRequests += 1; return { approved: false }; },

@@ -32,7 +32,7 @@ vi.mock("../src/share/openkey-session.js", () => {
     authenticateWithOpenKey: async () => { state.opened += 1; return session(); },
     reopenOpenKey: async () => { state.reopened += 1; return session(); },
     createTinyCloudClient: async () => ({
-      vault: { unlock: async () => ({ ok: true, data: undefined }) },
+      vault: {},
       // The SDK's own check, as far as this test needs it: an entry is held when a grant names that exact path and action.
       hasPermissions: (entries: Array<{ path: string; actions: string[] }>) => entries.every((entry) => entry.actions.every((action) => state.held.some((held) => held.path === entry.path && held.action === action))),
       getEncryptionNetwork: async () => ({ id: "network" }),

@@ -19,7 +19,7 @@ const state = vi.hoisted(() => ({
 vi.mock("../src/share/openkey-session.js", () => ({
   authenticateWithOpenKey: async () => ({ address: "0x1234567890abcdef1234567890abcdef12345678", openkey: {}, auth: {} }),
   createTinyCloudClient: async () => ({
-    vault: { unlock: async () => ({ ok: true, data: undefined }) },
+    vault: {},
     hasPermissions: () => false,
     getEncryptionNetwork: async () => { state.order.push("lookup"); return state.networkExists ? { id: "network" } : null; },
     requestPermissions: async () => {

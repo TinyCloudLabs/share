@@ -198,8 +198,6 @@ async function bootstrap(session: OpenKeyShareSession, status: HTMLElement): Pro
   status.textContent = "Signed in. Loading your shares…";
   // The SDK has saved the session; remember whose it is, so the next load resumes without opening OpenKey.
   saveLibraryAccount(session.auth);
-  const unlocked = await tinycloud.vault.unlock();
-  if (!unlocked.ok) throw fail("storage", "TinyCloud could not unlock the sender share library");
   // A new account has no encryption network yet: set it up now, so its first link is saved. An account that has one is asked nothing.
   const networkSetup = createNetworkSetup(tinycloud, session, (message) => { status.textContent = message; });
   try {
