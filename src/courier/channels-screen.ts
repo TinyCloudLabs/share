@@ -100,7 +100,7 @@ function names(snap: Snapshot): Names {
     member: (id) => byId.get(id),
     label(id) {
       const m = byId.get(id);
-      if (m === undefined) return `Unknown sender ${short(id)}`;
+      if (m === undefined) return `Device ${short(id)}`;
       const base = m.name.trim() === "" ? (m.role === "agent" ? "Unnamed agent" : "Unnamed") : m.name.trim();
       const dup = (counts.get(m.name.trim().toLowerCase()) ?? 0) > 1;
       const suffix = id === snap.me ? " (you)" : dup ? ` · ${short(id)}` : "";
@@ -753,7 +753,7 @@ export function mountChannels(root: HTMLElement, workspace: Workspace): () => vo
     const body = el(doc, "div", "ch-post-body");
     const head = el(doc, "div", "ch-post-head");
     head.append(bdi(senderLabel, "cr-who ch-post-sender"));
-    if (sender === undefined) head.append(el(doc, "span", "tc-badge cr-badge ch-badge--unknown", "Unknown device"));
+    if (sender === undefined) head.append(el(doc, "span", "tc-badge cr-badge ch-badge--unlisted", "Not in member list"));
     else {
       head.append(el(doc, "span", `tc-badge cr-badge ch-badge--${sender.role === "agent" ? "agent" : p.sender === snap.me ? "owner" : "human"}`, sender.role === "agent" ? "Agent" : p.sender === snap.me ? "Owner" : "Person"));
       const v = el(doc, "span", "tc-badge cr-badge ch-badge--verified", "✓ Device signed"); v.title = `Signed by device ${p.sender}`; head.append(v);
@@ -1116,7 +1116,7 @@ export function mountChannels(root: HTMLElement, workspace: Workspace): () => vo
     const li = el(doc, "li", "ch-person");
     const label = n.label(id);
     li.append(avatar(id, m, label, true), bdi(label, "ch-person-name"));
-    if (m === undefined) li.append(el(doc, "span", "tc-badge cr-badge ch-badge--unknown", "Unknown device"));
+    if (m === undefined) li.append(el(doc, "span", "tc-badge cr-badge ch-badge--unlisted", "Not in member list"));
     else {
       li.append(el(doc, "span", `tc-badge cr-badge ch-badge--${m.role === "agent" ? "agent" : id === snap.me ? "owner" : "human"}`, m.role === "agent" ? "Agent" : id === snap.me ? "Owner" : "Person"));
       if (m.paused) li.append(el(doc, "span", "tc-badge cr-badge ch-badge--paused", "Paused"));

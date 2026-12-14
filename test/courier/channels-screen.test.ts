@@ -162,7 +162,7 @@ describe("room list and feed", () => {
     expect($(".ch-post--mention").dataset.post).toBe("p4");
   });
 
-  it("renders hostile text and names as text, with verified, owner, agent and unknown sender marks", () => {
+  it("renders hostile text and names as text, with verified, owner, agent and unlisted sender marks", () => {
     const evil: Member = { id: BOT, name: MARKUP, role: "agent", paused: false };
     const fake = fakeWorkspace(populated({
       members: [owner, evil, bot2, { ...bot2, id: STRANGER.replace("XYZ9", "DUP9"), name: "Hunter" }],
@@ -176,8 +176,8 @@ describe("room list and feed", () => {
     expect(posts[0]!.querySelector(".ch-post-sender")!.textContent).toBe(MARKUP);
     expect(posts[0]!.querySelector(".ch-badge--agent")).not.toBeNull();
     expect(posts[0]!.querySelector(".ch-badge--verified")).not.toBeNull();
-    expect(posts[1]!.querySelector(".ch-post-sender")!.textContent).toBe(`Unknown sender ${STRANGER.slice(-6)}`);
-    expect(posts[1]!.querySelector(".ch-badge--unknown")!.textContent).toBe("Unknown device");
+    expect(posts[1]!.querySelector(".ch-post-sender")!.textContent).toBe(`Device ${STRANGER.slice(-6)}`);
+    expect(posts[1]!.querySelector(".ch-badge--unlisted")!.textContent).toBe("Not in member list");
     expect(posts[1]!.querySelector(".ch-badge--verified")).toBeNull();
     expect(posts[2]!.querySelector(".ch-post-sender")!.textContent).toBe("Sam (you)");
     expect(posts[2]!.querySelector(".ch-badge--owner")!.textContent).toBe("Owner");

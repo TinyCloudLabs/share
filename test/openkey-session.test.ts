@@ -1309,8 +1309,7 @@ describe("Courier's owner session: persisted 30 days, detach vs explicit sign-ou
 
     /** The agent side, over the built package (`agentAccessWith` is a test seam, not a package export). */
     async function agentOn(courier: Awaited<ReturnType<typeof signInToCourier>>, session: { did: string; jwk: Record<string, unknown> }, host: string) {
-      // @ts-ignore -- test-only relative import of the built courier-channels module (typed when dist is built).
-      const { agentAccessWith } = await import("../../js-sdk/packages/courier-channels/dist/access.js") as { agentAccessWith: (...args: unknown[]) => { accept(ticket: TicketLike, agent: string, replace?: TicketLike): Promise<void> } };
+      const { agentAccessWith } = await import("../node_modules/@tinycloud/courier-channels/dist/access.js") as { agentAccessWith: (...args: unknown[]) => { accept(ticket: TicketLike, agent: string, replace?: TicketLike): Promise<void> } };
       const owner = courier.owner!;
       const activations: Array<{ host: string; cid: string }> = [];
       const status = async (cid: string) => {

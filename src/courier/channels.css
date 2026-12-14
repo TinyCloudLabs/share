@@ -699,7 +699,7 @@
   font-weight: 500;
 }
 .ch-badge--active { border-color: var(--tc-color-status-success) !important; color: var(--tc-color-status-success) !important; }
-.ch-badge--unknown { border-color: var(--tc-color-status-danger) !important; color: var(--tc-color-status-danger) !important; font-weight: 600; }
+.ch-badge--unlisted,
 .ch-badge--agent { border-color: var(--tc-color-border) !important; color: var(--tc-color-text) !important; }
 .ch-badge--owner { border-color: var(--tc-color-accent) !important; background: var(--tc-color-surface-active) !important; color: var(--tc-color-link) !important; }
 .ch-badge--human { border-color: var(--tc-color-border) !important; color: var(--tc-color-text) !important; }
