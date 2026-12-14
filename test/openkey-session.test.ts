@@ -1070,6 +1070,28 @@ describe("Courier's owner session: persisted 30 days, detach vs explicit sign-ou
     return access.issue("c1", AGENT, SESSION_KEY, async () => undefined);
   }
 
+  it.each([
+    [true, "https://feat-courier-channels.share-2fz.pages.dev", "feat-courier-channels.share-2fz.pages.dev"],
+    [true, "https://e45d8b04.share-2fz.pages.dev", "e45d8b04.share-2fz.pages.dev"],
+    [false, "https://feat-courier-channels.share-2fz.pages.dev", "share.tinycloud.xyz"],
+    [true, "https://share.tinycloud.xyz", "share.tinycloud.xyz"],
+    [true, "https://a.share-2fz.pages.dev.example.org", "share.tinycloud.xyz"],
+    [true, "https://a.other.pages.dev", "share.tinycloud.xyz"],
+    [true, "http://a.share-2fz.pages.dev", "share.tinycloud.xyz"],
+    [true, "https://a.share-2fz.pages.dev:8443", "share.tinycloud.xyz"],
+  ] as const)("selects the Courier sign-in domain (preview %s, origin %s)", async (preview, origin, domain) => {
+    vi.stubEnv("COURIER_PAGES_PREVIEW", String(preview));
+    vi.stubGlobal("location", new URL(origin));
+    try {
+      await signInToCourier(CONFIG, progress);
+      expect(state.clients[0]!.config.domain).toBe(domain);
+      expect(CONFIG).toMatchObject({ shareOrigin: "https://share.tinycloud.xyz" });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("signs in for exactly Share's 30-day sign-in tier, saved under Courier's own prefix, through the versioned sign-in with renewal", async () => {
     expect(SIGN_IN_SESSION_MS).toBe(30 * 86_400_000);
     await signInToCourier(CONFIG, progress);

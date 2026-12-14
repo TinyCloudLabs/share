@@ -274,6 +274,11 @@ export async function signInToCourier(config: SharePublicConfig, progress: SignI
       manifest,
       ...COURIER_MANIFEST_SCOPE,
       config,
+      // The branch alias and the immutable Pages URL serve the same preview build.
+      // Bind only Courier sign-in to the address in the browser.
+      ...(import.meta.env.COURIER_PAGES_PREVIEW === "true" &&
+        /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.share-2fz\.pages\.dev$/.test(location.origin)
+        ? { domain: location.hostname } : {}),
       appName: COURIER_APP_NAME,
       ...(reopened === undefined ? {} : { session: reopened }),
       // M1/M2: saved on this device for 30 days (Share's sign-in tier) with OpenKey's renewal offer, so closing or
