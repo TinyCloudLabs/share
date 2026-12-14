@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { mountCourier } from "../src/courier/app.ts";
+import { mountCourier, type CourierDeps } from "../src/courier/app.ts";
+import { CHANNELS_DEVICES_PREFIX, ChannelsScopeError } from "../src/courier/scope.ts";
+import type { Workspace } from "@tinycloud/courier-channels";
 import { COURIER_EMBED_SCOPE, agentsSpaceOf, connectEmbedded, readOnlyStore, type EmbeddedSdk } from "../src/courier/embedded.ts";
 import { EXT, keys } from "../src/courier/model.ts";
+import type { CourierSession } from "../src/courier/session.ts";
 import { StoreError, type CourierKv } from "../src/courier/store.ts";
 import { renderMarkdownInto } from "../src/viewer/render.ts";
 
@@ -84,10 +87,28 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function mount(run: ReturnType<typeof frame>, deps: { renderBody?: (host: HTMLElement, markdown: string) => void; signIn?: () => Promise<never> } = {}): Promise<void> {
+/** A workspace that opens without touching kv; the Channels-specific embed test below passes its own. */
+const channelsDeps: Pick<CourierDeps, "openChannels" | "mountChannels"> = {
+  openChannels: async () => ({ close: () => undefined }) as unknown as Workspace,
+  mountChannels: () => () => undefined,
+};
+
+/** As the real channels client: without a verified owner (always, in the frame) Channels needs the standalone page. */
+const standaloneOnly: CourierDeps["openChannels"] = async ({ owner }) => {
+  if (owner === undefined) {
+    const error = new Error("channels-standalone-required");
+    error.name = "ChannelsStandaloneRequired";
+    throw error;
+  }
+  return { close: () => undefined } as unknown as Workspace;
+};
+
+async function mount(run: ReturnType<typeof frame>, deps: { renderBody?: (host: HTMLElement, markdown: string) => void; signIn?: () => Promise<never> } & Partial<Pick<CourierDeps, "openChannels" | "mountChannels">> = {}): Promise<void> {
   mountCourier(root, {
     embedded: run.embedded!,
     embeddedWaitMs: 50,
+    openChannels: deps.openChannels ?? channelsDeps.openChannels,
+    mountChannels: deps.mountChannels ?? channelsDeps.mountChannels,
     signIn: deps.signIn ?? (() => Promise.reject(new Error("OpenKey must not open inside the frame"))),
     renderBody: deps.renderBody ?? ((host, markdown) => { host.textContent = markdown; }),
     now: () => NOW,
@@ -106,8 +127,119 @@ describe("embedded connection", () => {
     expect(connectEmbedded({ ...run.win, document: { ...run.win.document, referrer: "https://evil.example/" } } as unknown as Window)).toBeNull();
   });
 
-  it("asks for kv get and list on the courier prefix of the agents space, and nothing else", () => {
-    expect(COURIER_EMBED_SCOPE).toEqual([{ service: "tinycloud.kv", space: "agents", path: "xyz.tinycloud.courier/", actions: ["get", "list"] }]);
+  it("asks for exactly one entry: kv get and list on the courier prefix in the agents space, and nothing else", () => {
+    expect(COURIER_EMBED_SCOPE).toEqual([
+      { service: "tinycloud.kv", space: "agents", path: "xyz.tinycloud.courier/", actions: ["get", "list"] },
+    ]);
+    expect(COURIER_EMBED_SCOPE).toHaveLength(1);
+    const [only] = COURIER_EMBED_SCOPE;
+    expect(Object.keys(only!).sort()).toEqual(["actions", "path", "service", "space"]);
+    expect(only!.actions).toHaveLength(2);
+    // No write of any kind, and no Channels path.
+    for (const entry of COURIER_EMBED_SCOPE) {
+      expect(entry.actions.some((action) => /put|del|write|sync/.test(action))).toBe(false);
+      expect(entry.path.startsWith("xyz.tinycloud.channels")).toBe(false);
+      expect(entry.path).not.toBe(CHANNELS_DEVICES_PREFIX);
+    }
+    expect(JSON.stringify(COURIER_EMBED_SCOPE)).not.toContain("channels");
+  });
+
+  it("the scope cannot be widened at run time", () => {
+    expect(Object.isFrozen(COURIER_EMBED_SCOPE)).toBe(true);
+    expect(Object.isFrozen(COURIER_EMBED_SCOPE[0])).toBe(true);
+    expect(Object.isFrozen(COURIER_EMBED_SCOPE[0]!.actions)).toBe(true);
+    expect(() => { (COURIER_EMBED_SCOPE[0]!.actions as string[]).push("put"); }).toThrow(TypeError);
+    expect(COURIER_EMBED_SCOPE[0]!.actions).toEqual(["get", "list"]);
+  });
+
+  it("hands Channels no capability and no owner: every channels call is refused before it reaches the delegation", async () => {
+    const run = frame(mailbox());
+    const outcomes: unknown[] = [];
+    const DEVICE = `${CHANNELS_DEVICES_PREFIX}did:key:z6Mkowner`;
+    let held: CourierSession | undefined;
+    run.embedded!.start({ onSession: (session) => { held = session; }, onRegranted: () => undefined, onEnded: () => undefined });
+    await vi.waitFor(() => expect(run.posted).toHaveLength(1));
+    run.deliver(run.grantFor(run.nonceOf(0)));
+    await vi.waitFor(() => expect(held).toBeDefined());
+    const { channels: kv, address, owner } = held!;
+    expect(owner).toBeUndefined();
+    outcomes.push(address);
+    for (const attempt of [
+      () => kv.put(DEVICE, "sealed"), () => kv.get(DEVICE), () => kv.list({ prefix: CHANNELS_DEVICES_PREFIX }),
+      () => kv.get("xyz.tinycloud.channels/authority/owner"), () => kv.list({ prefix: "xyz.tinycloud.channels/streams/" }),
+      () => kv.changes!({ prefix: "xyz.tinycloud.channels/streams/" }),
+      () => kv.put(keys.approval(REQ), "{}"), () => kv.get(keys.request(REQ)), () => kv.list({ prefix: "xyz.tinycloud.courier/" }),
+    ]) {
+      outcomes.push(await attempt().then(() => "allowed", (error: unknown) => error instanceof ChannelsScopeError ? "refused" : "other"));
+    }
+    expect(outcomes).toEqual([OWNER, ...Array<string>(9).fill("refused")]);
+    expect(run.calls.put).toBe(0);
+    expect(run.calls.get.some((call) => call.key.startsWith("xyz.tinycloud.channels/"))).toBe(false);
+    expect(run.calls.list.some((call) => JSON.stringify(call.options).includes("xyz.tinycloud.channels/"))).toBe(false);
+  });
+
+  it("never forwards a put to the delegation, even through the session's store", async () => {
+    const run = frame(mailbox());
+    let held: CourierSession | undefined;
+    run.embedded!.start({ onSession: (session) => { held = session; }, onRegranted: () => undefined, onEnded: () => undefined });
+    await vi.waitFor(() => expect(run.posted).toHaveLength(1));
+    run.deliver(run.grantFor(run.nonceOf(0)));
+    await vi.waitFor(() => expect(held).toBeDefined());
+    await expect(held!.store.createApproval({ requestId: REQ, requestHash: "0".repeat(64), decision: "approved", note: "", decidedAt: "2026-10-20T12:00:00.000Z" })).rejects.toBeInstanceOf(StoreError);
+    await expect(held!.store.writeOrders("hunter", "x", undefined)).rejects.toBeInstanceOf(StoreError);
+    expect(held!.owner).toBeUndefined();
+    expect(run.calls.put).toBe(0);
+  });
+
+  it("detach and dispose are local only: they drop the delegation, post nothing and never sign out", async () => {
+    const run = frame(mailbox());
+    let held: CourierSession | undefined;
+    const ended = vi.fn();
+    run.embedded!.start({ onSession: (session) => { held = session; }, onRegranted: () => undefined, onEnded: ended });
+    await vi.waitFor(() => expect(run.posted).toHaveLength(1));
+    run.deliver(run.grantFor(run.nonceOf(0)));
+    await vi.waitFor(() => expect(held).toBeDefined());
+    const signOut = vi.spyOn(held!, "signOut");
+    expect(typeof held!.detach).toBe("function");
+    expect(held!.detach()).toBeUndefined();
+    await held!.dispose();
+    await held!.dispose();
+    // After detaching, reads no longer reach the delegation.
+    const before = run.calls.list.length;
+    await expect(held!.store.list()).rejects.toBeInstanceOf(StoreError);
+    expect(run.calls.list.length).toBe(before);
+    expect(signOut).not.toHaveBeenCalled();
+    expect(ended).not.toHaveBeenCalled();
+    expect(run.posted.map((entry) => entry.message["type"])).toEqual(["tc-embed/hello"]);
+  });
+
+  it("lands on Threads, not Channels, and never shows a Channels error on open", async () => {
+    const run = frame(mailbox());
+    const openChannels = vi.fn(standaloneOnly);
+    await mount(run, { openChannels });
+    await vi.waitFor(() => expect(root.querySelector(".cr-tabs")).not.toBeNull());
+    const selected = root.querySelector<HTMLButtonElement>("[role=tab][aria-selected=true]");
+    expect(selected?.textContent).toBe("Threads");
+    expect(root.querySelector<HTMLElement>(".cr-channels")?.hidden).toBe(true);
+    expect(root.querySelector(".tc-status--danger, [role=alert]")).toBeNull();
+  });
+
+  it("the Channels tab shows a calm Open Courier prompt, not a red error, and opens the page standalone", async () => {
+    const run = frame(mailbox());
+    await mount(run, { openChannels: standaloneOnly });
+    await vi.waitFor(() => expect(root.querySelector(".cr-tabs")).not.toBeNull());
+    [...root.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((tab) => tab.textContent === "Channels")!.click();
+    const panel = root.querySelector<HTMLElement>(".cr-channels")!;
+    const open = await vi.waitFor(() => {
+      const button = [...panel.querySelectorAll<HTMLButtonElement>("button")].find((candidate) => candidate.textContent === "Open Courier");
+      expect(button).toBeDefined();
+      return button!;
+    });
+    expect(panel.hidden).toBe(false);
+    expect(panel.querySelector(".tc-status--danger, .tc-status--warning, [role=alert]")).toBeNull();
+    open.click();
+    expect(run.opened).toEqual([["https://share.tinycloud.xyz/courier/", "_blank", "noopener,noreferrer"]]);
+    expect(run.calls.put).toBe(0);
   });
 
   it("says hello with the session DID to One's exact origin, then reads the mailbox through the delegation with absolute keys", async () => {
@@ -132,7 +264,7 @@ describe("embedded connection", () => {
 
   it("ignores a delegation for a space that is not the owner's own agents space", async () => {
     const run = frame(mailbox());
-    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 5_000, signIn: () => Promise.reject(new Error("no")), renderBody: () => undefined, now: () => NOW });
+    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 5_000, signIn: () => Promise.reject(new Error("no")), ...channelsDeps, renderBody: () => undefined, now: () => NOW });
     await vi.waitFor(() => expect(run.posted).toHaveLength(1));
     for (const spaceId of ["tinycloud:pkh:eip155:1:0xdef0000000000000000000000000000000000002:agents", `${SPACE}x`, "tinycloud:pkh:eip155:1:" + OWNER + ":secrets"]) {
       run.deliver(run.grantFor(run.nonceOf(run.posted.length - 1), spaceId));
@@ -144,11 +276,15 @@ describe("embedded connection", () => {
 
   it("asks once for exactly the courier scope when a grant carries no usable agents space, then ends", async () => {
     const run = frame(mailbox());
-    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 5_000, signIn: () => Promise.reject(new Error("no")), renderBody: () => undefined, now: () => NOW });
+    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 5_000, signIn: () => Promise.reject(new Error("no")), ...channelsDeps, renderBody: () => undefined, now: () => NOW });
     await vi.waitFor(() => expect(run.posted).toHaveLength(1));
     run.deliver(run.grantFor(run.nonceOf(0), "tinycloud:pkh:eip155:1:" + OWNER + ":secrets"));
     await vi.waitFor(() => expect(run.posted).toHaveLength(2));
-    expect(run.posted[1]?.message).toMatchObject({ type: "tc-embed/request", permissions: [{ service: "tinycloud.kv", space: "agents", path: "xyz.tinycloud.courier/", actions: ["get", "list"] }] });
+    expect(run.posted[1]?.message).toMatchObject({ type: "tc-embed/request" });
+    // Exactly the one read-only entry: toEqual, not toMatchObject, so no extra entry can hide in the request.
+    expect(run.posted[1]?.message["permissions"]).toEqual([
+      { service: "tinycloud.kv", space: "agents", path: "xyz.tinycloud.courier/", actions: ["get", "list"] },
+    ]);
     expect(run.posted[1]?.targetOrigin).toBe(ONE);
     run.deliver(run.grantFor(run.nonceOf(1), "tinycloud:pkh:eip155:1:" + OWNER + ":secrets"));
     await vi.waitFor(() => expect(root.querySelector(".auth-button")).not.toBeNull());
@@ -157,11 +293,14 @@ describe("embedded connection", () => {
 
   it("asks once for exactly the courier scope when One holds nothing yet (an empty grant)", async () => {
     const run = frame(mailbox());
-    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 5_000, signIn: () => Promise.reject(new Error("no")), renderBody: () => undefined, now: () => NOW });
+    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 5_000, signIn: () => Promise.reject(new Error("no")), ...channelsDeps, renderBody: () => undefined, now: () => NOW });
     await vi.waitFor(() => expect(run.posted).toHaveLength(1));
     run.deliver({ ...run.grantFor(run.nonceOf(0)), grants: [] });
     await vi.waitFor(() => expect(run.posted).toHaveLength(2));
-    expect(run.posted[1]?.message).toMatchObject({ type: "tc-embed/request", permissions: COURIER_EMBED_SCOPE });
+    expect(run.posted[1]?.message).toMatchObject({ type: "tc-embed/request" });
+    expect(run.posted[1]?.message["permissions"]).toEqual([
+      { service: "tinycloud.kv", space: "agents", path: "xyz.tinycloud.courier/", actions: ["get", "list"] },
+    ]);
     expect(run.posted[1]?.targetOrigin).toBe(ONE);
     expect(run.used).toHaveLength(0);
   });
@@ -192,7 +331,7 @@ describe("embedded connection", () => {
 
   it("shows the signed-out state when One never answers", async () => {
     const run = frame(mailbox());
-    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 20, signIn: () => Promise.reject(new Error("no")), renderBody: () => undefined, now: () => NOW });
+    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 20, signIn: () => Promise.reject(new Error("no")), ...channelsDeps, renderBody: () => undefined, now: () => NOW });
     await vi.waitFor(() => expect(root.querySelector(".auth-button")).not.toBeNull());
   });
 });
@@ -241,7 +380,7 @@ describe("embedded mode is read-only", () => {
   it("the signed-out Continue with OpenKey opens the page standalone and never starts a sign-in", async () => {
     const run = frame({});
     const signIn = vi.fn(() => Promise.reject(new Error("no")));
-    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 10, signIn, renderBody: () => undefined, now: () => NOW });
+    mountCourier(root, { embedded: run.embedded!, embeddedWaitMs: 10, signIn, ...channelsDeps, renderBody: () => undefined, now: () => NOW });
     await vi.waitFor(() => expect(root.querySelector(".auth-button")).not.toBeNull());
     root.querySelector<HTMLButtonElement>(".auth-button")!.click();
     expect(signIn).not.toHaveBeenCalled();
@@ -262,6 +401,7 @@ describe("a peer's message is inert data in embedded mode", () => {
     const rendered: Promise<void>[] = [];
     await mount(run, { renderBody: (host, markdown) => { rendered.push(renderMarkdownInto(host, markdown, "document")); } });
     await vi.waitFor(() => expect(root.querySelector(".cr-tabs")).not.toBeNull());
+    [...root.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((tab) => tab.textContent === "Threads")!.click();
     await vi.waitFor(() => expect(root.querySelector(".cr-thread-row, .cr-list li, .cr-thread-link, button.cr-row")).not.toBeNull());
     const open = root.querySelector<HTMLElement>(".cr-list li button, .cr-list li a, .cr-thread-link, button.cr-row")!;
     open.click();

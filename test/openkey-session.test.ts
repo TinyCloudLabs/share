@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { generateKeyPairSync } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
 import { composeManifestRequest, pkhDid, resolveManifestOwner, type CallbackStrategy } from "@tinycloud/sdk-core";
@@ -22,12 +23,35 @@ import {
 } from "../src/share/openkey-session.js";
 import { defaultEncryptionNetworkForOwner, pathBoundSessionPermissions } from "@tinycloud/share-sdk";
 import { ManifestRejectedError, SDK_ACCOUNT_REGISTRY_RESOURCES, type ManifestScope } from "../src/share/manifest-policy.js";
-import { signInToCourier } from "../src/courier/session.ts";
+import { CourierSignInError, savedCourierAccount, signInToCourier } from "../src/courier/session.ts";
+import { COURIER_MANIFEST_SCOPE, COURIER_SESSION_PREFIX, courierManifest } from "../src/courier/scope.ts";
 import { resetRevokeFlights, withWalletApproval } from "../src/share/revoke-flight.js";
 
 const state = vi.hoisted(() => ({
   config: undefined as Record<string, unknown> | undefined,
-  clients: [] as Array<{ config: Record<string, unknown>; hosted: string[]; order: string[]; signedOut: number; restored: boolean }>,
+  clients: [] as Array<{ config: Record<string, unknown>; hosted: string[]; order: string[]; signedOut: number; restored: boolean; cleanups?: number }>,
+  // SDK-shaped node side: the real signOut() ends the session with POST <host>/session/retire (keepalive), which
+  // retires only the device session. Previously activated children keep their own lifetimes.
+  retires: [] as Array<{ url: string; keepalive: boolean }>,
+  activeCids: new Set<string>(),
+  issuers: new Map<string,string>(),
+  fallbackKey: false,
+  missingHolder: false,
+  denyRevoke: false,
+  privateMisses: 0,
+  nodeOrigin: "https://tee.node.tinycloud.xyz",
+  nodeError: undefined as unknown,
+  // The `host` TinyCloudNode stamps on a PortableDelegation: by default its own config.host, which is
+  // `tinycloudHosts[0]` or the SDK's DEFAULT_HOST when Share leaves routing to the registry (N2). A test may
+  // force any value (including undefined) instead.
+  stampHost: "sdk" as "sdk" | { readonly host: string | undefined },
+  delegateCalls: 0,
+  minted: 0,
+  // N1: owner-signed revocations (TinyCloudNode.revokeDelegation, a wallet SIWE per call) vs session-key ones
+  // (space-scoped delegations.revoke, no wallet).
+  walletRevokes: [] as string[],
+  issuedRevokes: [] as string[],
+  kvProbes: 0,
   // OpenKey instances made, their app names, how many times each flow was closed, and whether connect fails.
   openKeys: [] as Array<{ appName: unknown; disconnects: number; signOuts?: number }>,
   connectError: undefined as unknown,
@@ -81,15 +105,85 @@ vi.mock("@openkey/sdk", () => ({
 
 vi.mock("@tinycloud/web-sdk", () => ({
   TinyCloudWeb: class {
-    private readonly record: { config: Record<string, unknown>; hosted: string[]; order: string[]; signedOut: number; restored: boolean };
+    private readonly record: { config: Record<string, unknown>; hosted: string[]; order: string[]; signedOut: number; restored: boolean; cleanups?: number };
     get pendingAccountRegistrySync() { return state.registrySync; }
     constructor(config: Record<string, unknown>) {
       if (state.constructorError !== undefined) throw state.constructorError;
       state.config = config;
-      this.record = { config, hosted: [], order: [], signedOut: 0, restored: false };
+      this.record = { config, hosted: [], order: [], signedOut: 0, restored: false, cleanups: 0 };
       state.clients.push(this.record);
     }
-    space() { return { kv: {} }; }
+    chainId() { return 1; }
+    address() { return state.sender; }
+    // The SDK kv answers a refusal with `{ ok: false, error }`; a key that does not exist is a 404, a refused session a 401.
+    space(name: string) {
+      return {
+        id: `tinycloud:pkh:eip155:1:${state.sender.toLowerCase()}:${name}`,
+        kv: {
+          get: async () => {
+            state.kvProbes += 1;
+            if (state.saved === "revoked" && this.record.signedOut === 0) return { ok: false, error: { code: "AUTH_DELEGATION_REVOKED", meta: { status: 401 } } };
+            if (state.saved === "unreachable") return { ok: false, error: { code: "NETWORK_ERROR", message: "Failed to fetch" } };
+            return { ok: false, error: { code: "KV_NOT_FOUND", meta: { status: 404 } } };
+          },
+        },
+      };
+    }
+    // TinyCloudWeb.cleanup(): local hooks only (UI client, pending notifications). It never touches the node session.
+    cleanup() { this.record.cleanups = (this.record.cleanups ?? 0) + 1; this.record.order.push("cleanup"); }
+    async activeNodeIdentity() {
+      if (state.nodeError !== undefined) throw state.nodeError;
+      return { origin: state.nodeOrigin, nodeDid: "did:key:z6MkNode" };
+    }
+    private sessionEnd = 0;
+    private readonly holder = "did:key:z6Mk" + (state.clients.length === 0 ? "A" : "B").repeat(44);
+    get credentialHolderDid() { return state.missingHolder ? undefined : this.holder; }
+    get sessionDid() { return state.fallbackKey ? undefined : this.holder + "#sig"; }
+    // TinyCloudNode.delegateTo: a session-key child whose expiry is clamped to the session's own end. Like the real
+    // SDK, `host` is the client's configured host (`tinycloudHosts[0]`, else DEFAULT_HOST), not the node the session
+    // was routed to: activation itself goes to the registry-resolved node (`activeNodeIdentity()`).
+    async delegateTo(did: string, permissions: Array<{ space: string; path: string; actions: string[] }>, options: { expiry: number; disableSubDelegation?: boolean; onPrepared?: (d: unknown) => Promise<void> }) {
+      state.delegateCalls += 1;
+      const now = Date.now();
+      const cid = `bafychild${String(++state.minted).padStart(4, "0")}`;
+      const configured = (this.record.config.tinycloudHosts as string[] | undefined)?.[0] ?? "https://node.tinycloud.xyz";
+      const host = state.stampHost === "sdk" ? configured : state.stampHost.host;
+      const delegation = {
+        cid, delegationHeader: { Authorization: `h.${Buffer.from(JSON.stringify({iss:this.sessionDid ?? this.credentialHolderDid})).toString("base64url")}.s` }, spaceId: permissions[0]!.space, path: permissions[0]!.path, actions: permissions[0]!.actions,
+        resources: permissions, disableSubDelegation: options.disableSubDelegation === true, expiry: new Date(Math.min(now + options.expiry, this.sessionEnd)),
+        delegateDID: did, ownerAddress: state.sender, chainId: 1, host,
+      };
+      await options.onPrepared?.(delegation);
+      state.activeCids.add(cid);
+      state.issuers.set(cid,this.holder);
+      return { delegation, prompted: false };
+    }
+    // TinyCloudNode.revokeDelegation -> DelegationManager.revoke: with a signer present it signs an owner revocation
+    // (SIWE, uri "ucan:<cid>") through the wallet, i.e. an OpenKey approval for every call. Courier must never use it.
+    async revokeDelegation(cid: string) {
+      state.walletRevokes.push(cid);
+      state.signed.push({ message: `owner-revocation ucan:${cid}` });
+      state.activeCids.delete(cid);
+      return { ok: true, data: { revoked: true, cid } };
+    }
+    readonly delegations = {
+      status: async (cid: string) => {
+        if (state.issuers.get(cid) !== this.credentialHolderDid) {
+          state.privateMisses++;
+          return { ok:true, data:{ cid, status:"not_found", exists:false, active:false, revoked:false, expired:false } };
+        }
+        const active = state.activeCids.has(cid);
+        return { ok: true, data: { cid, status: active ? "active" : "revoked", exists: true, active, revoked: !active, expired: false } };
+      },
+      revokeIssued: async () => { throw Error("unexpected proofless revoke"); },
+      revoke: async (cid: string, options: { targetSpaceId: string }) => {
+        expect(options).toEqual({ targetSpaceId: `tinycloud:pkh:eip155:1:${state.sender.toLowerCase()}:agents` });
+        if (state.denyRevoke) return { ok:false, error:{code:"REVOCATION_FAILED", meta:{status:403}, message:"Unauthorized Revoker"} };
+        state.issuedRevokes.push(cid);
+        state.activeCids.delete(cid);
+        return { ok: true, data: { revoked: true, cid } };
+      },
+    };
     private restoreStatus = "idle";
     get sessionRestoreStatus() { return this.restoreStatus; }
     get spaceId() { return "applications-space"; }
@@ -115,9 +209,14 @@ vi.mock("@tinycloud/web-sdk", () => ({
         await strategy.handler({ address: state.sender, chainId: 1, message: "siwe:sign-in", type: "siwe", purpose: "sign-in" });
         state.persisted = this.record.config.persistSession === true;
       }
+      this.sessionEnd = Date.now() + Number(this.record.config.sessionExpirationMs);
       return { address: state.sender, siwe: state.signInSiwe };
     }
-    async signOut(): Promise<void> { this.record.signedOut += 1; state.persisted = false; this.record.order.push("signOut"); this.restoreStatus = "idle"; }
+    async signOut(): Promise<void> {
+      this.record.signedOut += 1; state.persisted = false; this.record.order.push("signOut"); this.restoreStatus = "idle";
+      // TC-3443 leaves previously issued tickets active.
+      state.retires.push({ url: `${state.nodeOrigin}/session/retire`, keepalive: true });
+    }
     async ensureOwnedSpaceHosted(name: string): Promise<string> { if (state.hostError !== undefined) throw state.hostError; this.record.hosted.push(name); this.record.order.push(`host:${name}`); return name === "account" ? "account" : `space-of-${name}`; }
   },
 }));
@@ -230,7 +329,7 @@ describe("signInWithManifest: one sign-in, any manifest inside its scope", () =>
     }
   });
 
-  it("Courier's actual caller/helper configuration composes exactly the five allowed grant entries and hosts no space", async () => {
+  it("Courier's actual caller/helper configuration composes exactly the fifteen allowed grant entries and hosts no space", async () => {
     await signInToCourier(CONFIG, { approval: () => undefined, status: () => undefined });
     const client = state.clients[0]!;
     expect(client.config.includeAccountRegistryPermissions).toBe(false);
@@ -245,10 +344,21 @@ describe("signInWithManifest: one sign-in, any manifest inside its scope", () =>
     )).sort();
     expect(grant).toEqual([
       "agents/capabilities tinycloud.capabilities/read",
+      "agents/delegation tinycloud.delegation/revoke",
       "agents/kv/xyz.tinycloud.courier/ tinycloud.kv/get",
       "agents/kv/xyz.tinycloud.courier/ tinycloud.kv/list",
       "agents/kv/xyz.tinycloud.courier/me/approvals/ tinycloud.kv/put",
       "agents/kv/xyz.tinycloud.courier/me/orders/ tinycloud.kv/put",
+      // Devices, the owner binding key and the isolated stream namespace.
+      "agents/kv/xyz.tinycloud.channels/authority/owner tinycloud.kv/get",
+      "agents/kv/xyz.tinycloud.channels/authority/owner tinycloud.kv/put",
+      "agents/kv/xyz.tinycloud.channels/streams/ tinycloud.kv/get",
+      "agents/kv/xyz.tinycloud.channels/streams/ tinycloud.kv/list",
+      "agents/kv/xyz.tinycloud.channels/streams/ tinycloud.kv/put",
+      "agents/kv/xyz.tinycloud.channels/streams/ tinycloud.kv/sync",
+      "agents/kv/xyz.tinycloud.channels/devices/ tinycloud.kv/get",
+      "agents/kv/xyz.tinycloud.channels/devices/ tinycloud.kv/list",
+      "agents/kv/xyz.tinycloud.channels/devices/ tinycloud.kv/put",
     ].sort());
     expect(request.registryRecords).toEqual([]);
   });
@@ -868,6 +978,489 @@ describe("signInWithManifest options for an app-install flow", () => {
   });
 });
 
+function resetSdkState(): void {
+  state.config = undefined;
+  state.clients.length = 0;
+  state.openKeys.length = 0;
+  state.connectError = undefined;
+  state.onConnect = undefined;
+  state.constructorError = undefined;
+  state.hostError = undefined;
+  state.signInError = undefined;
+  state.signInSiwe = undefined;
+  state.registrySync = undefined;
+  state.signed = [];
+  state.signer = SENDER;
+  state.omitSignature = false;
+  state.persisted = false;
+  state.openKeyRequests = 0;
+  state.simulateSignInApproval = false;
+  state.saved = undefined;
+  state.retires = [];
+  state.activeCids.clear();
+  state.nodeOrigin = "https://tee.node.tinycloud.xyz";
+  state.nodeError = undefined;
+  state.kvProbes = 0;
+  state.stampHost = "sdk";
+  state.delegateCalls = 0;
+  state.walletRevokes = [];
+  state.issuedRevokes = []; state.issuers.clear(); state.fallbackKey=false; state.missingHolder=false; state.denyRevoke=false; state.minted=0; state.privateMisses=0;
+  localStorage.clear();
+  sessionStorage.clear();
+}
+
+describe("signInWithManifest detach(): local release, never a sign-out (M1)", () => {
+  beforeEach(resetSdkState);
+  const base = { manifest: saveCopyManifest(), ...SAVE_COPY_MANIFEST_SCOPE, config: CONFIG };
+
+  it("releases the SDK's local hooks and the OpenKey flows it opened, once, and never signs out or retires the session", async () => {
+    const signedIn = await signInWithManifest({ ...base, persistSession: true, expiry: SIGN_IN_SESSION_MS, sessionPrefix: "tinycloud-test-" });
+    const closedBefore = state.openKeys[0]!.disconnects;
+    expect(signedIn.detach()).toBeUndefined();
+    signedIn.detach();
+    const client = state.clients[0]!;
+    expect(client.cleanups).toBe(1);
+    expect(client.signedOut).toBe(0);
+    expect(client.order).not.toContain("signOut");
+    expect(state.retires).toEqual([]);
+    expect(state.openKeys[0]!.disconnects).toBe(closedBefore + 1);
+  });
+
+  it("leaves a connection the caller opened, and a later explicit dispose still signs out", async () => {
+    const session = await authenticateWithOpenKey(() => undefined);
+    const signedIn = await signInWithManifest({ ...base, session });
+    signedIn.detach();
+    expect(state.openKeys[0]!.disconnects).toBe(0);
+    await signedIn.dispose();
+    expect(state.clients[0]!.signedOut).toBe(1);
+    expect(state.retires).toHaveLength(1);
+  });
+
+  it("is a no-op after dispose, and never throws when the SDK's cleanup does", async () => {
+    const disposed = await signInWithManifest(base);
+    await disposed.dispose();
+    disposed.detach();
+    expect(state.clients[0]!.cleanups).toBe(0);
+    const throwing = await signInWithManifest(base);
+    Object.defineProperty(throwing.tinycloud, "cleanup", { value: () => { throw new Error("cleanup failed"); } });
+    expect(() => throwing.detach()).not.toThrow();
+    expect(state.clients[1]!.signedOut).toBe(0);
+  });
+
+  it("the default restore check is unchanged for callers that pass no restoredSessionCheck", async () => {
+    state.saved = "revoked";
+    await signInWithManifest({ manifest: shareManifest, ...SHARE_MANIFEST_SCOPE, config: CONFIG, persistSession: true });
+    expect(state.kvProbes).toBe(0);
+    expect(state.clients[0]!.order).toEqual(["signIn", "signOut", "signIn", "host:account"]);
+  });
+});
+
+describe("Courier's owner session: persisted 30 days, detach vs explicit sign-out (M1, M2, S3)", () => {
+  beforeEach(resetSdkState);
+  const progress = { approval: () => undefined, status: () => undefined };
+  const AGENT = `did:key:z6Mk${"a".repeat(44)}`;
+  const SESSION_KEY = `did:key:z6Mk${"b".repeat(44)}`;
+  const RECEIPT_KEY = `${COURIER_SESSION_PREFIX}renewal-receipt`;
+  const ACCOUNT_KEY = `${COURIER_SESSION_PREFIX}openkey-account`;
+
+  async function issueTicket(courier: Awaited<ReturnType<typeof signInToCourier>>, host = courier.owner!.host) {
+    const { ownerAccess } = await import("@tinycloud/courier-channels");
+    const owner = courier.owner!;
+    const access = ownerAccess(owner.client, courier.channels, owner.account, owner.spaceId, host);
+    return access.issue("c1", AGENT, SESSION_KEY, async () => undefined);
+  }
+
+  it.each([
+    [true, "https://feat-courier-channels.share-2fz.pages.dev", "feat-courier-channels.share-2fz.pages.dev"],
+    [true, "https://e45d8b04.share-2fz.pages.dev", "e45d8b04.share-2fz.pages.dev"],
+    [false, "https://feat-courier-channels.share-2fz.pages.dev", "share.tinycloud.xyz"],
+    [true, "https://share.tinycloud.xyz", "share.tinycloud.xyz"],
+    [true, "https://a.share-2fz.pages.dev.example.org", "share.tinycloud.xyz"],
+    [true, "https://a.other.pages.dev", "share.tinycloud.xyz"],
+    [true, "http://a.share-2fz.pages.dev", "share.tinycloud.xyz"],
+    [true, "https://a.share-2fz.pages.dev:8443", "share.tinycloud.xyz"],
+  ] as const)("selects the Courier sign-in domain (preview %s, origin %s)", async (preview, origin, domain) => {
+    vi.stubEnv("COURIER_PAGES_PREVIEW", String(preview));
+    vi.stubGlobal("location", new URL(origin));
+    try {
+      await signInToCourier(CONFIG, progress);
+      expect(state.clients[0]!.config.domain).toBe(domain);
+      expect(CONFIG).toMatchObject({ shareOrigin: "https://share.tinycloud.xyz" });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("signs in for exactly Share's 30-day sign-in tier, saved under Courier's own prefix, through the versioned sign-in with renewal", async () => {
+    expect(SIGN_IN_SESSION_MS).toBe(30 * 86_400_000);
+    await signInToCourier(CONFIG, progress);
+    const sdk = state.clients[0]!.config;
+    expect(sdk.sessionExpirationMs).toBe(SIGN_IN_SESSION_MS);
+    expect(sdk.persistSession).toBe(true);
+    expect(sdk.sessionStorageKeyPrefix).toBe(COURIER_SESSION_PREFIX);
+    expect(sdk.sessionStorageKeyPrefix).not.toBe("tinycloud-share-library-");
+    expect(sdk.openkey).toMatchObject({ mode: "iframe", expiryChangeable: true });
+    // The account it belongs to is kept (public data only), so a reload can resume without reconnecting OpenKey.
+    expect(JSON.parse(localStorage.getItem(ACCOUNT_KEY)!)).toEqual({ address: SENDER.address, keyId: "key-1", keyType: "MANAGED" });
+  });
+
+  it("a 30-day session issues full seven-day channel tickets; an hour-long one would clamp them to under an hour", async () => {
+    const courier = await signInToCourier(CONFIG, progress);
+    const before = Date.now();
+    const ticket = await issueTicket(courier);
+    expect(ticket.expires).toBeGreaterThanOrEqual(before + 7 * 86_400_000 - 60_000);
+    expect(ticket.expires).toBeLessThanOrEqual(Date.now() + 7 * 86_400_000);
+
+    // The same SDK-shaped client with the old one-hour Courier session: the child is clamped to the parent's end.
+    const hour = await signInWithManifest({ manifest: courierManifest(), ...COURIER_MANIFEST_SCOPE, config: CONFIG, expiry: MAX_SESSION_MS, includeAccountRegistryPermissions: false, autoCreateSpace: false });
+    const { delegation } = await (hour.tinycloud as unknown as { delegateTo(did: string, p: unknown[], o: Record<string, unknown>): Promise<{ delegation: { expiry: Date } }> })
+      .delegateTo(SESSION_KEY, [{ space: courier.owner!.spaceId, path: "xyz.tinycloud.channels/streams/c1/", actions: ["get"] }], { expiry: 7 * 86_400_000 });
+    expect(delegation.expiry.getTime()).toBeLessThanOrEqual(Date.now() + MAX_SESSION_MS);
+  });
+
+  it("detach (pagehide) is local only: no signOut, no /session/retire, saved session, receipt and agent tickets all kept", async () => {
+    const courier = await signInToCourier(CONFIG, progress);
+    const ticket = await issueTicket(courier);
+    localStorage.setItem(RECEIPT_KEY, JSON.stringify({ address: SENDER.address, receipt: {} }));
+    const closedBefore = state.openKeys[0]!.disconnects;
+    courier.detach();
+    courier.detach();
+    const client = state.clients[0]!;
+    expect(client.cleanups).toBe(1);
+    expect(client.signedOut).toBe(0);
+    expect(state.retires).toEqual([]);
+    expect(state.openKeys[0]!.signOuts ?? 0).toBe(0);
+    expect(state.openKeys[0]!.disconnects).toBe(closedBefore + 1);
+    expect(localStorage.getItem(RECEIPT_KEY)).not.toBeNull();
+    expect(localStorage.getItem(ACCOUNT_KEY)).not.toBeNull();
+    await expect(courier.owner!.client.getDelegationStatus(ticket.cid)).resolves.toMatchObject({ ok: true, data: { status: "active", active: true } });
+  });
+
+  it("explicit Sign out still ends the session on the node, clears what the device kept and asks OpenKey to sign out", async () => {
+    const courier = await signInToCourier(CONFIG, progress);
+    const ticket = await issueTicket(courier);
+    localStorage.setItem(RECEIPT_KEY, JSON.stringify({ address: SENDER.address, receipt: {} }));
+    expect(await courier.signOut()).toBe("openkey-ended");
+    expect(state.clients[0]!.signedOut).toBe(1);
+    expect(state.retires).toEqual([{ url: "https://tee.node.tinycloud.xyz/session/retire", keepalive: true }]);
+    expect(state.openKeys[0]!.signOuts).toBe(1);
+    expect(localStorage.getItem(RECEIPT_KEY)).toBeNull();
+    expect(localStorage.getItem(ACCOUNT_KEY)).toBeNull();
+    expect(state.activeCids.has(ticket.cid)).toBe(true);
+  });
+
+  it("reports an empty session identity if both SDK identity sources disappear", async () => {
+    const signedIn = await signInToCourier(CONFIG, progress);
+    state.fallbackKey = true;
+    state.missingHolder = true;
+    expect(signedIn.owner!.client.sessionDid).toBe("");
+    signedIn.detach();
+  });
+
+  it("a new session revokes a prior grant using only agents-space authority, even after a private status miss",async()=>{
+    const first = await signInToCourier(CONFIG, progress);
+    const ticket = await issueTicket(first);
+    const issuer = first.owner!.client.sessionDid;
+    expect(issuer).not.toContain("#");
+    await first.signOut();
+    state.fallbackKey = true;
+    const second = await signInToCourier(CONFIG, progress);
+    const { client, account, spaceId, host } = second.owner!;
+    expect(client.sessionDid).not.toBe(issuer);
+    expect(client.sessionDid).toMatch(/^did:key:/);
+    await expect(client.getDelegationStatus(ticket.cid)).resolves.toMatchObject({data:{status:"not_found"}});
+    expect(state.activeCids.has(ticket.cid)).toBe(true);
+    const { ownerAccess } = await import("@tinycloud/courier-channels");
+    const access = ownerAccess(client, second.channels, account, spaceId, host);
+    const signed = state.signed.length;
+    expect(await access.active!(ticket)).toBe(true);
+    state.denyRevoke = true;
+    await expect(access.revoke(ticket)).rejects.toMatchObject({code:"unavailable"});
+    expect(state.activeCids.has(ticket.cid)).toBe(true);
+    state.denyRevoke = false;
+    await access.revoke(ticket);
+    expect(state.privateMisses).toBe(1);
+    expect(state.activeCids.has(ticket.cid)).toBe(false);
+    expect(state.walletRevokes).toEqual([]);
+    expect(state.signed).toHaveLength(signed);
+  });
+
+  it("dispose remains the explicit, full sign-out cleanup", async () => {
+    const courier = await signInToCourier(CONFIG, progress);
+    await courier.dispose();
+    expect(state.clients[0]!.signedOut).toBe(1);
+    expect(state.retires).toHaveLength(1);
+    expect(localStorage.getItem(ACCOUNT_KEY)).toBeNull();
+  });
+
+  it("restores a saved session the node still accepts, with no new approval and no sign-out", async () => {
+    state.saved = "accepted";
+    const courier = await signInToCourier(CONFIG, progress);
+    expect(state.kvProbes).toBe(1);
+    expect(state.clients[0]!.order).toEqual(["signIn"]);
+    expect(state.retires).toEqual([]);
+    expect(courier.owner?.account).toBe(`did:pkh:eip155:1:${SENDER.address.toLowerCase()}`);
+  });
+
+  it("a restored session the node refuses (401) is cleared and signed in afresh; an unreachable node keeps it", async () => {
+    state.saved = "revoked";
+    await signInToCourier(CONFIG, progress);
+    expect(state.clients[0]!.order).toEqual(["signIn", "signOut", "signIn"]);
+    resetSdkState();
+    state.saved = "unreachable";
+    await signInToCourier(CONFIG, progress);
+    expect(state.clients[0]!.order).toEqual(["signIn"]);
+    expect(state.retires).toEqual([]);
+  });
+
+  it("resumes a saved account without reconnecting OpenKey, and detach closes the reopened flows", async () => {
+    const future = new Date(Date.now() + 86_400_000).toISOString();
+    localStorage.setItem(`${COURIER_SESSION_PREFIX}active-address`, SENDER.address);
+    localStorage.setItem(`${COURIER_SESSION_PREFIX}${SENDER.address}`, JSON.stringify({ expiresAt: future }));
+    localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ address: SENDER.address, keyId: "key-1", keyType: "MANAGED" }));
+    const resume = savedCourierAccount();
+    expect(resume).toEqual({ address: SENDER.address, keyId: "key-1", keyType: "MANAGED" });
+    state.saved = "accepted";
+    const courier = await signInToCourier(CONFIG, progress, { resume: resume! });
+    expect(state.openKeyRequests).toBe(0);
+    courier.detach();
+    expect(state.openKeys[0]!.disconnects).toBe(1);
+    expect(state.retires).toEqual([]);
+  });
+
+  it("savedCourierAccount finds nothing for an expired session, a mismatched account or blocked storage", () => {
+    const past = new Date(Date.now() - 1000).toISOString();
+    localStorage.setItem(`${COURIER_SESSION_PREFIX}active-address`, SENDER.address);
+    localStorage.setItem(`${COURIER_SESSION_PREFIX}${SENDER.address}`, JSON.stringify({ expiresAt: past }));
+    localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ address: SENDER.address, keyId: "key-1", keyType: "MANAGED" }));
+    expect(savedCourierAccount()).toBeUndefined();
+    localStorage.setItem(`${COURIER_SESSION_PREFIX}${SENDER.address}`, JSON.stringify({ expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+    localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ address: OTHER.address, keyId: "key-1", keyType: "MANAGED" }));
+    expect(savedCourierAccount()).toBeUndefined();
+    expect(savedCourierAccount({ getItem: () => { throw new Error("blocked"); } })).toBeUndefined();
+  });
+
+  it("S3: the owner's expected node origin is the SDK-resolved node, handed to ownerAccess, and a grant for another host is refused", async () => {
+    const courier = await signInToCourier(CONFIG, progress);
+    expect(courier.owner!.host).toBe("https://tee.node.tinycloud.xyz");
+    await expect(issueTicket(courier, "https://other.node.example")).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("a failure after the session is signed (node identity unreachable) only detaches: the saved session and agent tickets stay", async () => {
+    state.nodeError = new Error("Failed to fetch");
+    await expect(signInToCourier(CONFIG, progress)).rejects.toBeInstanceOf(CourierSignInError);
+    expect(state.clients[0]!.signedOut).toBe(0);
+    expect(state.clients[0]!.cleanups).toBe(1);
+    expect(state.retires).toEqual([]);
+  });
+
+  it("refuses a node origin that is not a canonical https origin, without signing out", async () => {
+    for (const origin of ["http://node.tinycloud.xyz", "https://node.tinycloud.xyz/path", "not a url"]) {
+      resetSdkState();
+      state.nodeOrigin = origin;
+      const error = await signInToCourier(CONFIG, progress).then(() => undefined, (caught: unknown) => caught);
+      expect(error, origin).toBeInstanceOf(CourierSignInError);
+      expect(((error as Error).cause as Error).message, origin).toBe("courier-owner-host-invalid");
+      expect(state.retires).toEqual([]);
+      expect(state.clients[0]!.signedOut).toBe(0);
+    }
+  });
+
+  describe("N1: channel tickets are revoked by the session key, never by an owner wallet signature", () => {
+    it("owner.client.revokeDelegation(cid) calls the space-scoped revoke, never tinycloud.revokeDelegation, and opens no OpenKey approval", async () => {
+      const approvals: boolean[] = [];
+      const courier = await signInToCourier(CONFIG, { approval: (open) => approvals.push(open), status: () => undefined });
+      const ticket = await issueTicket(courier);
+      const signedBefore = state.signed.length;
+      const requestsBefore = state.openKeyRequests;
+      const approvalsBefore = approvals.length;
+      await expect(courier.owner!.client.revokeDelegation(ticket.cid)).resolves.toEqual({ ok: true, data: { revoked: true, cid: ticket.cid } });
+      expect(state.issuedRevokes).toEqual([ticket.cid]);
+      expect(state.walletRevokes).toEqual([]);
+      expect(state.signed).toHaveLength(signedBefore);
+      expect(state.openKeyRequests).toBe(requestsBefore);
+      expect(approvals).toHaveLength(approvalsBefore);
+      await expect(courier.owner!.client.getDelegationStatus(ticket.cid)).resolves.toMatchObject({ ok: true, data: { status: "revoked", active: false } });
+    });
+
+    it("ownerAccess.revoke (removal and renewal retire) confirms through scoped revoke; N revocations need zero wallet signatures", async () => {
+      const { ownerAccess } = await import("@tinycloud/courier-channels");
+      const courier = await signInToCourier(CONFIG, progress);
+      const owner = courier.owner!;
+      const access = ownerAccess(owner.client, courier.channels, owner.account, owner.spaceId, owner.host);
+      const tickets = [];
+      for (const channel of ["c1", "c2", "c3"]) tickets.push(await access.issue(channel, AGENT, SESSION_KEY, async () => undefined));
+      const signedBefore = state.signed.length;
+      for (const ticket of tickets) await access.revoke(ticket);
+      expect(state.issuedRevokes).toEqual(tickets.map((t) => t.cid));
+      expect(state.walletRevokes).toEqual([]);
+      expect(state.signed).toHaveLength(signedBefore);
+      for (const ticket of tickets) expect(state.activeCids.has(ticket.cid)).toBe(false);
+    });
+  });
+
+  describe("N2: a registry-routed non-default node issues, journals, serializes and is accepted", () => {
+    const SOVEREIGN = "https://sovereign.example";
+    const CHANNEL = "c1";
+    const permissionsFor = (spaceId: string) => [
+      { service: "tinycloud.kv", space: spaceId, path: `xyz.tinycloud.channels/streams/${CHANNEL}/`, actions: ["get", "list", "sync"] },
+      { service: "tinycloud.kv", space: spaceId, path: `xyz.tinycloud.channels/streams/${CHANNEL}/${AGENT}/`, actions: ["put"] },
+    ];
+    const GRANT_OPTIONS = { expiry: 7 * 86_400_000, disableSubDelegation: true, requireActivation: true };
+    type Wire = { host?: unknown; cid: string };
+    type TicketLike = { cid: string; channel: string; subject: string; expires: number; wire: string };
+
+    /** A real Ed25519 session key for the agent side: `agentAccessWith` checks the JWK derives the session did. */
+    function agentSessionKey(): { did: string; jwk: Record<string, unknown> } {
+      const { privateKey } = generateKeyPairSync("ed25519");
+      const jwk = privateKey.export({ format: "jwk" }) as unknown as Record<string, unknown>;
+      const pub = Buffer.from(String(jwk.x), "base64url");
+      return { did: `did:key:z${base58btc(Uint8Array.from([0xed, 0x01, ...pub]))}`, jwk };
+    }
+
+    function base58btc(bytes: Uint8Array): string {
+      const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+      let n = 0n;
+      for (const b of bytes) n = n * 256n + BigInt(b);
+      let out = "";
+      while (n > 0n) { out = ALPHABET[Number(n % 58n)]! + out; n /= 58n; }
+      for (const b of bytes) { if (b !== 0) break; out = `1${out}`; }
+      return out;
+    }
+
+    /** The agent side, over the built package (`agentAccessWith` is a test seam, not a package export). */
+    async function agentOn(courier: Awaited<ReturnType<typeof signInToCourier>>, session: { did: string; jwk: Record<string, unknown> }, host: string) {
+      const { agentAccessWith } = await import("../node_modules/@tinycloud/courier-channels/dist/access.js") as { agentAccessWith: (...args: unknown[]) => { accept(ticket: TicketLike, agent: string, replace?: TicketLike): Promise<void> } };
+      const owner = courier.owner!;
+      const activations: Array<{ host: string; cid: string }> = [];
+      const status = async (cid: string) => {
+        const active = state.activeCids.has(cid);
+        return { ok: true, data: { cid, status: active ? "active" : "revoked", exists: true, active, revoked: !active, expired: false } };
+      };
+      const fresh = async () => ({ credentialHolderDid: session.did, getDelegationStatus: status, kvForSpace: () => ({ get: async () => ({ ok: true, data: { data: null } }), put: async () => ({ ok: true, data: {} }) }) });
+      // activateValidatedRuntimeDelegation on the agent's own `--host`: echoes what the signed grant carries.
+      const activate = async (_node: unknown, d: { cid: string; expiry: Date; resources: unknown[] }, o: { host: string; authorize: (p: readonly unknown[]) => boolean }) => {
+        activations.push({ host: o.host, cid: d.cid });
+        if (!o.authorize(d.resources)) throw new Error("scope refused");
+        return { cid: d.cid, audience: session.did, expiry: d.expiry, effectivePermissions: d.resources };
+      };
+      const access = agentAccessWith(activate, { credentialHolderDid: session.did }, { get: async () => ({ ok: false, error: { code: "KV_NOT_FOUND" } }) },
+        owner.account, owner.spaceId, session.did, AGENT, host, session.jwk, fresh);
+      return { access, activations };
+    }
+
+    it("the SDK stamps DEFAULT_HOST, yet onPrepared, ownerAccess.issue, the journaled and returned wire, and agentAccessWith.accept all use the routed node", async () => {
+      state.nodeOrigin = SOVEREIGN;
+      const courier = await signInToCourier(CONFIG, progress);
+      // Registry routing: Share passes no tinycloudHosts, so the SDK's own host is its unrouted default.
+      expect(state.clients[0]!.config.tinycloudHosts).toBeUndefined();
+      expect(courier.owner!.host).toBe(SOVEREIGN);
+
+      const { ownerAccess } = await import("@tinycloud/courier-channels");
+      const owner = courier.owner!;
+      const session = agentSessionKey();
+      const journal: TicketLike[] = [];
+      const access = ownerAccess(owner.client, courier.channels, owner.account, owner.spaceId, owner.host);
+      const ticket = await access.issue(CHANNEL, AGENT, session.did, async (prepared) => { journal.push(prepared); });
+
+      // Pre-activation journal (onPrepared) and the returned ticket both carry the routed node, the same grant.
+      expect(journal).toHaveLength(1);
+      expect(journal[0]!.cid).toBe(ticket.cid);
+      expect((JSON.parse(journal[0]!.wire) as Wire).host).toBe(SOVEREIGN);
+      expect((JSON.parse(ticket.wire) as Wire).host).toBe(SOVEREIGN);
+      expect(journal[0]!.wire).toBe(ticket.wire);
+      expect(state.activeCids.has(ticket.cid)).toBe(true);
+
+      // The serialized ticket crosses to an agent running `--host https://sovereign.example` and is accepted there.
+      const agent = await agentOn(courier, session, SOVEREIGN);
+      await expect(agent.access.accept(ticket, AGENT)).resolves.toBeUndefined();
+      expect(agent.activations).toEqual([{ host: SOVEREIGN, cid: ticket.cid }]);
+
+      // Without the stamp the same grant would be refused by that agent: the envelope host must be the routed node.
+      const unrouted = { ...ticket, wire: JSON.stringify({ ...(JSON.parse(ticket.wire) as Record<string, unknown>), host: "https://node.tinycloud.xyz" }) };
+      const other = await agentOn(courier, session, SOVEREIGN);
+      await expect(other.access.accept(unrouted, AGENT)).rejects.toMatchObject({ code: "forbidden" });
+      expect(other.activations).toEqual([]);
+    });
+
+    it("the delegateTo wrapper stamps the routed node on both onPrepared's grant and the returned delegation, leaving the cid and signed header alone", async () => {
+      state.nodeOrigin = SOVEREIGN;
+      const courier = await signInToCourier(CONFIG, progress);
+      const owner = courier.owner!;
+      const seen: Array<{ host?: unknown; cid: string; delegationHeader: unknown }> = [];
+      const res = await owner.client.delegateTo(SESSION_KEY, permissionsFor(owner.spaceId) as never, { ...GRANT_OPTIONS, onPrepared: async (d: unknown) => { seen.push(d as (typeof seen)[number]); } } as never) as { delegation: { host?: unknown; cid: string; delegationHeader: unknown } };
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.host).toBe(SOVEREIGN);
+      expect(res.delegation.host).toBe(SOVEREIGN);
+      expect(res.delegation.cid).toBe(seen[0]!.cid);
+      expect(res.delegation.delegationHeader).toEqual(seen[0]!.delegationHeader);
+    });
+
+    it("normalizes only the unrouted stamps: absent host, the SDK's DEFAULT_HOST and the configured bootstrap node", async () => {
+      for (const stamped of [undefined, "https://node.tinycloud.xyz", "https://tee.node.tinycloud.xyz"]) {
+        resetSdkState();
+        state.nodeOrigin = SOVEREIGN;
+        state.stampHost = { host: stamped };
+        const courier = await signInToCourier(CONFIG, progress);
+        const journal: TicketLike[] = [];
+        const { ownerAccess } = await import("@tinycloud/courier-channels");
+        const owner = courier.owner!;
+        const ticket = await ownerAccess(owner.client, courier.channels, owner.account, owner.spaceId, owner.host)
+          .issue(CHANNEL, AGENT, SESSION_KEY, async (prepared) => { journal.push(prepared); });
+        expect((JSON.parse(ticket.wire) as Wire).host, String(stamped)).toBe(SOVEREIGN);
+        expect((JSON.parse(journal[0]!.wire) as Wire).host, String(stamped)).toBe(SOVEREIGN);
+      }
+    });
+
+    it("a rogue host on the grant (https://evil.example) is not rewritten and ownerAccess refuses it as forbidden before journaling", async () => {
+      state.nodeOrigin = SOVEREIGN;
+      state.stampHost = { host: "https://evil.example" };
+      const courier = await signInToCourier(CONFIG, progress);
+      const owner = courier.owner!;
+
+      // The wrapper hands the grant through untouched.
+      const seen: Array<{ host?: unknown }> = [];
+      const res = await owner.client.delegateTo(SESSION_KEY, permissionsFor(owner.spaceId) as never, { ...GRANT_OPTIONS, onPrepared: async (d: unknown) => { seen.push(d as { host?: unknown }); } } as never) as { delegation: { host?: unknown } };
+      expect(seen[0]!.host).toBe("https://evil.example");
+      expect(res.delegation.host).toBe("https://evil.example");
+
+      // And ownerAccess fails closed on it: nothing journaled, nothing activated.
+      state.activeCids.clear();
+      const { ownerAccess } = await import("@tinycloud/courier-channels");
+      const journal: TicketLike[] = [];
+      await expect(ownerAccess(owner.client, courier.channels, owner.account, owner.spaceId, owner.host)
+        .issue(CHANNEL, AGENT, SESSION_KEY, async (prepared) => { journal.push(prepared); })).rejects.toMatchObject({ code: "forbidden" });
+      expect(journal).toEqual([]);
+      expect(state.activeCids.size).toBe(0);
+      expect(state.walletRevokes).toEqual([]);
+    });
+
+    it("an active node that drifts after sign-in fails closed before anything is delegated", async () => {
+      state.nodeOrigin = SOVEREIGN;
+      const courier = await signInToCourier(CONFIG, progress);
+      const owner = courier.owner!;
+      expect(owner.host).toBe(SOVEREIGN);
+      state.nodeOrigin = "https://other-shard.example";
+      const { ownerAccess } = await import("@tinycloud/courier-channels");
+      const journal: TicketLike[] = [];
+      await expect(ownerAccess(owner.client, courier.channels, owner.account, owner.spaceId, owner.host)
+        .issue(CHANNEL, AGENT, SESSION_KEY, async (prepared) => { journal.push(prepared); })).rejects.toThrow();
+      await expect(owner.client.delegateTo(SESSION_KEY, permissionsFor(owner.spaceId) as never, GRANT_OPTIONS as never)).rejects.toThrow();
+      expect(state.delegateCalls).toBe(0);
+      expect(journal).toEqual([]);
+      expect(state.activeCids.size).toBe(0);
+    });
+
+    it("an unreachable node identity at delegation time also fails closed without delegating", async () => {
+      state.nodeOrigin = SOVEREIGN;
+      const courier = await signInToCourier(CONFIG, progress);
+      state.nodeError = new Error("Failed to fetch");
+      await expect(courier.owner!.client.delegateTo(SESSION_KEY, permissionsFor(courier.owner!.spaceId) as never, GRANT_OPTIONS as never)).rejects.toThrow();
+      expect(state.delegateCalls).toBe(0);
+    });
+  });
+});
 
 describe("ObservedOpenKeyProvider guards the wallet route too", () => {
   it("runs a personal_sign through the guard and other methods around it", async () => {

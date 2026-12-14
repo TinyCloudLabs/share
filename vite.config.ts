@@ -297,6 +297,11 @@ export default defineConfig(({ mode }) => {
   const userContentOrigin = parseUserContentOrigin(env["VITE_USER_CONTENT_ORIGIN"]);
   return {
     base: "/",
+    define: {
+      "import.meta.env.COURIER_PAGES_PREVIEW": JSON.stringify(
+        String(process.env.CF_PAGES === "1" && !!process.env.CF_PAGES_BRANCH && process.env.CF_PAGES_BRANCH !== "main"),
+      ),
+    },
     ...(mode === "one" ? { server: { https: oneDevHttps() } } : {}),
     plugins: [landingTemplate(), shareRouteRewrite(), staticSecurityHeaders(), openkeyManifest(), mermaidSandboxHtml(userContentOrigin), artifactSandboxHtml(userContentOrigin), jsxSandbox(userContentOrigin), userContentOriginPolicy(userContentOrigin), courierFrameAncestors(env[ONE_BUILD_ENV]), courierDevNode(process.env["COURIER_DEV_NODE"])],
     build: {

@@ -304,7 +304,7 @@ export interface SignInWithManifestOptions extends ManifestScope {
    * Let the SDK persist the signed session (localStorage, under `sessionPrefix`) so a later sign-in
    * restores it while it is still valid and covers the manifest, with no new approval. Default false:
    * the session lives only in memory. Restore is bound to the connected account and to the prefix the
-   * caller picks, and `dispose()` still signs out (clearing what was persisted).
+   * caller picks, and `dispose()` still signs out (clearing what was persisted); `detach()` keeps it.
    */
   readonly persistSession?: boolean;
   /** How long the session lasts, in milliseconds: a whole number from 1 to one hour (3 600 000), or exactly `SIGN_IN_SESSION_MS`. Default one hour. */
@@ -330,6 +330,13 @@ export interface SignInWithManifestOptions extends ManifestScope {
    * if the SDK stops keeping one, the wait ends at once.
    */
   readonly waitForAccountRegistrySync?: boolean | { readonly timeoutMs?: number };
+  /**
+   * How a restored saved session is checked with the node when the account-registry grants are off (the default check
+   * reads the account registry, which such a session cannot): one read the manifest grants, answered as the SDK
+   * answers (`{ ok: false, error }` on refusal). Only an HTTP 401 counts as refused; the session is then cleared and
+   * signed in afresh. A network failure, a throw or any other answer keeps it. Unused for a fresh sign-in.
+   */
+  readonly restoredSessionCheck?: (tinycloud: ShareTinyCloud) => Promise<{ readonly ok: boolean; readonly error?: unknown }>;
 }
 
 export interface ManifestSignIn {
@@ -337,8 +344,19 @@ export interface ManifestSignIn {
   readonly session: OpenKeyShareSession | undefined;
   /** Space name to the id `ensureOwnedSpaceHosted` returned, for any requested hosting. */
   readonly spaces: Readonly<Record<string, string>>;
-  /** Signs the client out (clearing any persisted session) and, when this call opened the OpenKey connection, closes its windows and flows. Safe to call more than once; never rejects. */
+  /**
+   * Explicit sign-out: signs the client out (ending the session on the node and clearing any persisted session and
+   * renewal receipt) and, when this call opened the OpenKey connection, closes its windows and flows. Child
+   * delegations already issued remain valid until revoked or expired. Safe to call more than once; never rejects.
+   */
   dispose(): Promise<void>;
+  /**
+   * Local release only, for a page going away (pagehide, reload, close): releases the SDK client's in-page hooks
+   * (`cleanup()`) and closes OpenKey flows this call opened. It never signs out, never asks the node to retire the
+   * session and never clears the persisted session or its renewal receipt, so the session and every delegation issued
+   * from it stay in force and a later sign-in restores it. Synchronous, idempotent, never throws; a no-op after `dispose()`.
+   */
+  detach(): void;
 }
 
 const HOST_NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/i;
@@ -438,6 +456,7 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
   let tinycloud: TinyCloudWeb | undefined;
   let provider: ObservedOpenKeyProvider | undefined;
   let dispose: (() => Promise<void>) | undefined;
+  let detach: (() => void) | undefined;
   const guardedApproval: ApprovalGuard = async (wait, info) => {
     try {
       return await (options.guardApproval ?? runUnguarded)(wait, info);
@@ -501,6 +520,14 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
     };
     tinycloud = new TinyCloudWeb(clientConfig);
     let disposing: Promise<void> | undefined;
+    let detached = false;
+    detach = (): void => {
+      if (detached || disposing !== undefined) return;
+      detached = true;
+      if (opened && session !== undefined) closeOpenKeyFlows(session.openkey);
+      // Local hooks only: `cleanup()` unregisters the SDK's UI client and pending notifications. No signOut, no retire.
+      try { tinycloud!.cleanup(); } catch { /* Nothing was registered. */ }
+    };
     dispose = (): Promise<void> => {
       disposing ??= (async () => {
         if (opened && session !== undefined) closeOpenKeyFlows(session.openkey);
@@ -545,7 +572,7 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
       // restored session): handled below like a session the node refuses. Any other failure is the sign-in's own.
       if (tinycloud.sessionRestoreStatus !== "restored") throw error;
     }
-    if (signedSession === undefined || await restoredSessionRefused(tinycloud, includeAccountRegistryPermissions)) {
+    if (signedSession === undefined || await restoredSessionRefused(tinycloud, includeAccountRegistryPermissions, options.restoredSessionCheck)) {
       // A saved session that cannot be used: clear it and sign in afresh, as on a first visit.
       await tinycloud.signOut();
       signedSession = await tinycloud.signIn();
@@ -564,13 +591,13 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
       const wait = options.waitForAccountRegistrySync;
       await settleAccountRegistrySync(tinycloud, typeof wait === "object" ? wait.timeoutMs ?? REGISTRY_SYNC_WAIT_MS : REGISTRY_SYNC_WAIT_MS);
     }
-    return { tinycloud, session, spaces, dispose };
+    return { tinycloud, session, spaces, dispose, detach: detach! };
   } catch (error) {
     if (error instanceof Error && error.message === RENEWAL_RESTORE_UNAVAILABLE) {
       // The lease could not be tried (no answer from the node): nothing is signed out, so the saved session and its
       // receipt stay for the next load. Only what this attempt holds in memory is let go.
-      tinycloud?.cleanup();
-      if (opened && session !== undefined) closeOpenKeyFlows(session.openkey);
+      if (detach !== undefined) detach();
+      else if (opened && session !== undefined) closeOpenKeyFlows(session.openkey);
     } else if (dispose !== undefined) await dispose();
     else if (opened && session !== undefined) closeOpenKeyFlows(session.openkey);
     throw error;
@@ -583,9 +610,15 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
  * otherwise fail only at the first read, after space hosting had already asked for a signature. One read the
  * account-registry grants cover settles it; a network failure or any other answer is not a refusal and keeps the session.
  */
-async function restoredSessionRefused(tinycloud: ShareTinyCloud, registryGrants: boolean): Promise<boolean> {
+async function restoredSessionRefused(tinycloud: ShareTinyCloud, registryGrants: boolean, check?: SignInWithManifestOptions["restoredSessionCheck"]): Promise<boolean> {
+  if (tinycloud.sessionRestoreStatus !== "restored") return false;
+  if (check !== undefined) {
+    let read: { readonly ok: boolean; readonly error?: unknown };
+    try { read = await check(tinycloud); } catch (error) { read = { ok: false, error }; }
+    return read !== null && typeof read === "object" && read.ok === false && authorizationVerdictOf(read.error) === "unauthenticated";
+  }
   const spaceId = tinycloud.spaceId;
-  if (tinycloud.sessionRestoreStatus !== "restored" || !registryGrants || spaceId === undefined) return false;
+  if (!registryGrants || spaceId === undefined) return false;
   const read = await tinycloud.account.spaces.get(spaceId).catch((error: unknown) => ({ ok: false as const, error }));
   return !read.ok && authorizationVerdictOf(read.error) === "unauthenticated";
 }
