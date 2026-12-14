@@ -10,6 +10,7 @@ import { mountCourier } from "../../../src/courier/app.ts";
 import { EXT, keys, type ApprovalFile } from "../../../src/courier/model.ts";
 import { StoreError, type CourierStore } from "../../../src/courier/store.ts";
 import { renderMarkdownInto } from "../../../src/viewer/render.ts";
+import type { Workspace } from "@tinycloud/courier-channels";
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 let serial = 0;
@@ -114,8 +115,16 @@ const store: CourierStore = {
 };
 
 const root = document.querySelector<HTMLElement>("#courier-root")!;
+// This harness lays out the mailbox screens; Channels opens an inert workspace and mounts nothing.
+const refuseChannels = (): Promise<never> => Promise.reject(new Error("layout harness: no channels"));
 mountCourier(root, {
-  signIn: async () => ({ address: "0x9f8a000000000000000000000000000000c0ffee", store, dispose: async () => undefined, signOut: async () => "openkey-ended" as const }),
+  signIn: async () => ({
+    address: "0x9f8a000000000000000000000000000000c0ffee", store,
+    channels: { get: refuseChannels, list: refuseChannels, put: refuseChannels },
+    detach: () => undefined, dispose: async () => undefined, signOut: async () => "openkey-ended" as const,
+  }),
+  openChannels: async () => ({ close: () => undefined }) as unknown as Workspace,
+  mountChannels: () => () => undefined,
   renderBody: (host, markdown, label) => {
     void renderMarkdownInto(host, markdown, "document").then(() => host.querySelector("iframe")?.setAttribute("title", label), () => undefined);
   },

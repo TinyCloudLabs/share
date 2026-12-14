@@ -86,7 +86,7 @@ try {
         await page.goto(`${origin}/test/fixtures/courier-layout/harness.html?state=${state}`, { waitUntil: "networkidle0" });
         await waitFor(page, ".auth-button");
       };
-      const signIn = async () => { await click(page, ".auth-button"); await waitFor(page, ".cr-tabs"); await page.waitForFunction(() => document.querySelector(".cr-panel")?.getAttribute("aria-busy") === "false"); };
+      const signIn = async () => { await click(page, ".auth-button"); await waitFor(page, ".cr-tabs"); await tab(page, "Threads"); await page.waitForFunction(() => document.querySelector(".cr-panel")?.getAttribute("aria-busy") === "false"); };
 
       await go();
       await check(page, "signed-out", scheme, width);

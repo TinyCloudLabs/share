@@ -4,6 +4,7 @@ import { mountCourier } from "../src/courier/app.ts";
 import { requestHash } from "../src/courier/canonical.ts";
 import { EXT, keys, type ApprovalFile } from "../src/courier/model.ts";
 import type { CourierSession } from "../src/courier/session.ts";
+import type { Workspace } from "@tinycloud/courier-channels";
 import { createKvStore, StoreError, type CourierKv, type CourierStore } from "../src/courier/store.ts";
 
 const THREAD = "01J9ZC4K7T3QZ5W6M8R2N1B010";
@@ -57,11 +58,20 @@ const baseFiles = (req: Record<string, unknown> = request()): Record<string, unk
 let root: HTMLElement;
 const rendered: string[] = [];
 
+/** These screens don't use Channels: a workspace that opens and an empty screen. courier-channels-app.test.ts covers the tab. */
+const channelsDeps = {
+  openChannels: async () => ({ close: () => undefined }) as unknown as Workspace,
+  mountChannels: () => () => undefined,
+};
+const noChannels: CourierSession["channels"] = { get: () => Promise.reject(new Error("unused")), list: () => Promise.reject(new Error("unused")), put: () => Promise.reject(new Error("unused")) };
+
 async function open(fake: Fake, signOut: CourierSession["signOut"] = async () => "openkey-ended"): Promise<void> {
-  const session: CourierSession = { address: "0x1234567890abcdef1234567890abcdef12345678", store: fake.store, dispose: async () => undefined, signOut };
-  mountCourier(root, { signIn: async () => session, renderBody: (host, text) => { rendered.push(text); host.textContent = text; }, now: () => NOW });
+  const session: CourierSession = { address: "0x1234567890abcdef1234567890abcdef12345678", store: fake.store, channels: noChannels, detach: () => undefined, dispose: async () => undefined, signOut };
+  mountCourier(root, { signIn: async () => session, ...channelsDeps, renderBody: (host, text) => { rendered.push(text); host.textContent = text; }, now: () => NOW });
   root.querySelector<HTMLButtonElement>(".auth-button")!.click();
   await vi.waitFor(() => expect(root.querySelector(".cr-tabs")).not.toBeNull());
+  // Channels is the first tab; the mailbox screens sit behind Threads, Needs you and Orders.
+  tab("Threads").click();
   await vi.waitFor(() => expect(root.querySelector("[aria-busy=true].cr-panel")).toBeNull());
 }
 
@@ -678,9 +688,11 @@ describe("what the page keeps and opens", () => {
 describe("a mailbox that isn't there", () => {
   it("says how to set it up", async () => {
     const store: CourierStore = { ...fakeStore({}).store, async list() { throw new StoreError("no-space"); } };
-    const session: CourierSession = { address: "0x1234567890abcdef1234567890abcdef12345678", store, dispose: async () => undefined, signOut: async () => "openkey-ended" };
-    mountCourier(root, { signIn: async () => session, renderBody: () => undefined, now: () => NOW });
+    const session: CourierSession = { address: "0x1234567890abcdef1234567890abcdef12345678", store, channels: noChannels, detach: () => undefined, dispose: async () => undefined, signOut: async () => "openkey-ended" };
+    mountCourier(root, { signIn: async () => session, ...channelsDeps, renderBody: () => undefined, now: () => NOW });
     root.querySelector<HTMLButtonElement>(".auth-button")!.click();
+    await vi.waitFor(() => expect(root.querySelector(".cr-tabs")).not.toBeNull());
+    tab("Threads").click();
     await vi.waitFor(() => expect(root.querySelector(".tc-status--danger")?.textContent).toBe("No Courier space yet."));
     expect(root.querySelector(".cr-panel")?.textContent).toContain("Run tc courier init once on your machine, then reload this page.");
   });
