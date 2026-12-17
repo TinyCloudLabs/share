@@ -16,19 +16,9 @@ test("production-origin viewer reproduces the deployed CSP and browser isolation
   assert.equal(headers["cache-control"], "no-store, no-transform");
 });
 
-test("production-origin /courier sends only its own narrowed policy and the shared isolation headers", () => {
-  for (const pathname of ["/courier", "/courier/"]) {
-    const headers = productionHeadersForPath(rules, pathname);
-    const csp = headers["content-security-policy"];
-    assert.match(csp, /connect-src 'self' https:\/\/node\.tinycloud\.xyz https:\/\/tee\.node\.tinycloud\.xyz https:\/\/registry\.tinycloud\.xyz https:\/\/openkey\.so;/, `${pathname} names exact hosts`);
-    assert.doesNotMatch(csp, /connect-src[^;]*(?: https:(?: |;)|\*)/, `${pathname} has no wildcard connect source`);
-    assert.match(csp, /require-trusted-types-for 'script'/);
-    assert.match(csp, /frame-ancestors https:\/\/tinycloud\.one(?:;|$)/);
-    assert.doesNotMatch(csp, /script-src[^;]*'unsafe-(?:inline|eval)'/);
-    assert.equal((csp.match(/Content-Security-Policy/gi) ?? []).length, 0);
-    assert.equal(headers["referrer-policy"], "no-referrer");
-    assert.equal(headers["x-content-type-options"], "nosniff");
-    assert.equal(headers["cache-control"], "no-store, no-transform");
+test("production-origin headers omit retired /courier route policies", () => {
+  for (const pathname of ["/courier", "/courier/", "/courier/*"]) {
+    assert.equal(rules.some((candidate) => candidate.pattern === pathname), false, `${pathname} rule removed`);
   }
 });
 

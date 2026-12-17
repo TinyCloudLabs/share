@@ -2,4 +2,6 @@
 /s/* /viewer/ 200
 /c/* /viewer/ 200
 /share /share/ 200
-/courier /courier/ 200
+/courier https://courier.tinycloud.xyz/ 301
+/courier/ https://courier.tinycloud.xyz/ 301
+/courier/* https://courier.tinycloud.xyz/:splat 301
