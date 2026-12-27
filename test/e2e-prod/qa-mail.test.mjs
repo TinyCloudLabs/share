@@ -23,7 +23,7 @@ globalThis.fetch = async (input, { method = "GET", headers = {} } = {}) => {
   worker.queue.splice(index, 1);
   return new Response(null, { status: 204 });
 };
-const { createInbox, deleteInboxes, openKeyCode, readMail, seenMail, waitForMail } = await import("./qa-mail.mjs");
+const { createInbox, deleteInboxes, openKeyCode, readMail, seenMail, shareRecipientCode, waitForMail } = await import("./qa-mail.mjs");
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const mime = (lines) => Buffer.from(lines.join("\r\n"));
@@ -95,6 +95,39 @@ test("a raw message gives its decoded subject, its date and the text of its part
   assert.equal(share.subject, "Your code — TinyCloud Share");
   assert.deepEqual([...share.text.matchAll(/(?<!\d)\d{8}(?!\d)/g)].map((match) => match[0]), ["12345678"]);
   assert.doesNotMatch(share.text, /<|&amp;/);
+});
+
+test("the Share inbox takes the OpenCredentials code, not eight digits in the recipient address", async () => {
+  const inbox = createInbox("share-enc-recipient");
+  const otherNumber = "12345678";
+  const code = "87654321";
+  const detail = `Email address: tcqa+share-enc-recipient-aabbccddeeff-${otherNumber}@qa-mail.tinycloud.xyz`;
+  worker.queue.push({
+    id: id(10),
+    recipient: inbox.address,
+    raw: mime(["Subject: Your email credential was created", "", `Reference ${otherNumber}`]),
+  }, {
+    id: id(11),
+    recipient: inbox.address,
+    raw: mime([
+      "Subject: Your email verification code",
+      'Content-Type: multipart/alternative; boundary="code-mail"',
+      "",
+      "--code-mail",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      `Your OpenCredentials verification code is ${code} (expires in 5 minutes).`,
+      "",
+      detail,
+      "--code-mail",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      `<div>${code} · Your email verification code (expires in 5 min)</div><p>${code}</p><p>${detail}</p>`,
+      "--code-mail--",
+      "",
+    ]),
+  });
+  assert.equal(await shareRecipientCode(inbox, { timeout: 100 }), code);
 });
 
 test("waitForMail takes the newest unused matching mail, marks it used, and deletes what it read from QA mail", async () => {

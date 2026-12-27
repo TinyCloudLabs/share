@@ -1,7 +1,7 @@
 // Private per-run test inboxes on TinyCloud's own QA mail (qa-mail.tinycloud.xyz) for the production smokes.
 // An inbox is a signed address made in memory from QA_MAIL_ADDRESS_SECRET:
 //   tcqa+<label>-<12 random hex>-<8 hex tag>@qa-mail.tinycloud.xyz
-// QA mail keeps mail for such an address only when OpenKey or TinyCloud Share sent it, for one hour,
+// QA mail keeps mail sent by OpenKey, TinyCloud Share, or OpenCredentials for these addresses, for one hour,
 // and hands it out one message at a time to the holder of QA_MAIL_READ_TOKEN. Share's token reads
 // only addresses whose label starts with `share-`, and only by exact address. A message is deleted
 // from QA mail as soon as it is read; deleteInboxes() deletes whatever is still queued for every
@@ -144,6 +144,19 @@ export function openKeyCodeIn(text) {
 /** The next OpenKey sign-in code mailed to `inbox`. */
 export const openKeyCode = (inbox, options = {}) =>
   waitForMail(inbox, { subject: /openkey/i, extract: openKeyCodeIn, failure: "no OpenKey code arrived in the test inbox", ...options });
+
+/** The next recipient verification code for an addressed Share. */
+export const shareRecipientCode = (inbox, options = {}) =>
+  waitForMail(inbox, {
+    subject: /^Your email verification code$/i,
+    // Use the issuer's plain-text code line, not unrelated digits in the recipient address or HTML.
+    extract: (text) => {
+      const codes = new Set([...text.matchAll(/^Your OpenCredentials verification code is (\d{8}) \(expires in \d+ minutes?\)\.[ \t\r]*$/gm)].map((match) => match[1]));
+      return codes.size === 1 ? [...codes][0] : undefined;
+    },
+    failure: "no recipient code arrived in the test inbox",
+    ...options,
+  });
 
 let deleting;
 /** Deletes the mail still queued for every inbox made here (once; later calls share the result): `{ deleted, total }` counts inboxes. */
