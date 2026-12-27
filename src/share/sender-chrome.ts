@@ -5,13 +5,13 @@ import type { OpenKeyShareSession, ShareTinyCloud } from "./openkey-session.js";
  * TC-1583. The signed-in bar above every sender screen: who is signed in, and a
  * way out. Share saves its session on this device so a reload resumes it, so
  * what Sign out ends is that saved session and OpenKey's sign-in, which stops any
- * renewal lease OpenKey holds for it. Nothing is deleted, but the node refuses
- * new openings of an addressed share once the key that made it is signed out
- * (TC-4917), so the dialog says so.
+ * renewal lease OpenKey holds for it. Nothing is revoked or deleted, but the
+ * node can refuse an older addressed share after a sign-out when it has no
+ * record of its permissions (TC-4917), so the dialog says so.
  */
 
 export const SIGN_OUT_TITLE = "Sign out of Share?";
-export const SIGN_OUT_BODY = "This signs you out of Share in this browser. Nothing is deleted, and links for anyone keep working. But people may no longer be able to open what you shared by email or with an email domain. Signing in again doesn't fix that; you'd have to share it again. If people still need it, stay signed in.";
+export const SIGN_OUT_BODY = "This signs you out of Share in this browser. Nothing is deleted, and links for anyone keep working. Some older shares for an email address or domain may not open after you sign out. If the people you shared with still need access, share it again. Signing out doesn't revoke a share. To close one, choose Revoke share.";
 export const SIGN_OUT_NEXT = "To come back you'll sign in with OpenKey again.";
 /** OpenKey confirmed that it ended its sign-in, and with it any renewal lease. */
 export const SIGNED_OUT_NOTICE = "Signed out of Share in this browser. Share's access won't renew.";
