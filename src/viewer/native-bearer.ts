@@ -4,10 +4,11 @@ import { TinyCloudWeb } from "@tinycloud/web-sdk";
 type ReceivedAccess = { readonly ok: true; readonly data: { readonly data: unknown; readonly path: string; readonly spaceId: string; readonly host: string; readonly delegation: { readonly expiry: Date | string } } } | { readonly ok: false; readonly error: { readonly message: string; readonly code?: string } };
 
 /**
- * Why a bearer link did not open. Only the first three get their own screen;
+ * Why a bearer link did not open. "refused" is a genuine link whose read did
+ * not succeed: the web SDK gives no reason (a revoked share looks the same).
  * "unverified" keeps the generic, non-committal copy.
  */
-export type NativeBearerFailureReason = "revoked" | "expired" | "unavailable" | "unverified";
+export type NativeBearerFailureReason = "revoked" | "expired" | "unavailable" | "refused" | "unverified";
 
 export class NativeBearerError extends Error {
   readonly reason: NativeBearerFailureReason;
@@ -31,6 +32,7 @@ export function classifyBearerFailure(error: { readonly message: string; readonl
   if (REVOKED.test(text)) return "revoked";
   if (EXPIRED.test(text)) return "expired";
   if (UNAVAILABLE.test(text)) return "unavailable";
+  if (error.code === "DATA_FETCH_FAILED") return "refused";
   return "unverified";
 }
 

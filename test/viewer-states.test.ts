@@ -29,6 +29,17 @@ describe("bearer failures reach the right screen", () => {
     expect(revoked).toMatchObject({ reason: "revoked" });
     expect((revoked as NativeBearerError).expiresAt).toBeUndefined();
   });
+
+  it("does not call a link the node refused an invalid invitation: the web SDK gives no reason, so none is named", async () => {
+    // What TinyCloudWeb.receiveShare returns for any refused read, a revoked share included.
+    const refused = await receiveNativeBearer(URL_OF_LINK, async () => ({ ok: false, error: { code: "DATA_FETCH_FAILED", message: "Could not fetch shared data." } })).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ reason: "refused" });
+    document.body.innerHTML = '<main id="viewer"></main>';
+    const root = document.querySelector<HTMLElement>("#viewer")!;
+    renderShareUnavailable(root, "refused");
+    expect(root.querySelector("h1")?.textContent).toBe("This share isn't available");
+    expect(root.querySelector(".viewer-state-detail")?.textContent).toMatch(/may have expired or been removed/);
+  });
 });
 
 describe("revoked, expired and unavailable screens", () => {

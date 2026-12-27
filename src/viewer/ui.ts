@@ -95,7 +95,7 @@ export function renderLinkNeeded(root: HTMLElement): void {
   );
 }
 
-export type ShareUnavailableReason = "revoked" | "expired" | "unavailable";
+export type ShareUnavailableReason = "revoked" | "expired" | "unavailable" | "refused";
 
 /**
  * A bearer link that did not open. These are the only reasons that get their
@@ -110,6 +110,10 @@ export function renderShareUnavailable(root: HTMLElement, reason: ShareUnavailab
   }
   if (reason === "expired") {
     renderErrorState(root, expiresAt === undefined ? "This share has expired" : `This share expired on ${formatExpiry(expiresAt)}`, "Shares stop working at the time the sender chose. Ask the sender for a fresh link.", { label: "Expired", tone: "warning" });
+    return;
+  }
+  if (reason === "refused") {
+    renderViewerState(root, { state: "fetch-failed", detail: "share unavailable" });
     return;
   }
   const box = renderErrorState(root, "TinyCloud is temporarily unavailable", "Nothing was opened. This is usually brief. Try again in a moment.", { label: "Unavailable", tone: "info" });
