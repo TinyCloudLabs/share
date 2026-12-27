@@ -30,6 +30,10 @@ on:
         description: "Test this ref's build, not live Share"
         type: boolean
         default: false
+      sign_out:
+        description: "The sender signs out before the recipient opens the share (TC-4917)"
+        type: boolean
+        default: false
 
 # One run at a time: a run that is waiting starts when the running one ends, and none is cancelled.
 concurrency:
@@ -78,6 +82,7 @@ jobs:
       - name: Sender encrypted share smoke
         env:
           SHARE_SMOKE_CANDIDATE: ${{ inputs.candidate && 'dist' || '' }}
+          SHARE_SMOKE_SIGN_OUT: ${{ inputs.sign_out && '1' || '' }}
           SHARE_SMOKE_ARTIFACT: ${{ runner.temp }}/sender-encrypted-share-smoke.json
           QA_MAIL_ADDRESS_SECRET: ${{ secrets.QA_MAIL_ADDRESS_SECRET }}
           QA_MAIL_READ_TOKEN: ${{ secrets.QA_MAIL_READ_TOKEN }}

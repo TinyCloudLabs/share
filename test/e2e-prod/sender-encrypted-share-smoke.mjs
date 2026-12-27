@@ -13,6 +13,8 @@
  *   node test/e2e-prod/sender-encrypted-share-smoke.mjs                 # live https://share.tinycloud.xyz
  *   SHARE_SMOKE_CANDIDATE=dist node test/e2e-prod/sender-encrypted-share-smoke.mjs
  *       # a local build served at the production origin (Chrome resolver rule)
+ *   SHARE_SMOKE_SIGN_OUT=1 node test/e2e-prod/sender-encrypted-share-smoke.mjs
+ *       # the sender signs out, and the node has recorded it, before the recipient opens the link (TC-4917)
  *
  * Owner approvals are counted per step and each must equal OpenKey's signatures for the step.
  * Creating the encrypted share may take at most SHARE_SMOKE_MAX_SHARE_PROMPTS approvals (default 1).
@@ -38,6 +40,7 @@ const SHARE = "https://share.tinycloud.xyz";
 const OPENKEY = process.env.SHARE_SMOKE_OPENKEY_ORIGIN ?? "https://openkey.so";
 const MAX_SIGNIN_PROMPTS = Number(process.env.SHARE_SMOKE_MAX_SIGNIN_PROMPTS ?? 2);
 const MAX_SHARE_PROMPTS = Number(process.env.SHARE_SMOKE_MAX_SHARE_PROMPTS ?? 1);
+const SIGN_OUT_FIRST = process.env.SHARE_SMOKE_SIGN_OUT === "1";
 // What OpenKey's extra warning (TC-2927) must show at sign-in: the same request as sender-signin-smoke.mjs.
 const ELEVATED_SIGN_IN = {
   site: new URL(SHARE).host,
@@ -356,6 +359,22 @@ try {
   await until(() => clickButton(sender.mainFrame(), "Copy link"), 10_000, "Copy link");
   const link = await until(() => sender.evaluate(() => window.__smokeClipboard.at(-1)), 10_000, "the copied link");
   assert(ADDRESSED_LINK.test(link), "the copied link is not an addressed Share link");
+  if (SIGN_OUT_FIRST) {
+    setStage("sender-sign-out");
+    // The screen changes at once, whatever the node answers, so the step waits for the node to record the sign-out.
+    const [retired] = await Promise.all([
+      sender.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/session/retire" && response.ok(), { timeout: 60_000 }),
+      (async () => {
+        await sender.click(".sender-signout");
+        await sender.waitForSelector(".sender-confirm-dialog", { timeout: 10_000 });
+        await sender.click(".sender-confirm-dialog .sender-confirm-revoke");
+      })(),
+    ]);
+    report.signOut = { origin: new URL(retired.url()).origin, recorded: (await retired.json()).recorded === true };
+    assert(report.signOut.recorded, "the node did not record the sender's sign-out");
+    await sender.waitForSelector("button.auth-button", { timeout: 30_000 });
+    setStage("recipient-open");
+  }
   const recipientContext = await browser.createBrowserContext();
   const recipient = await recipientContext.newPage();
   recipientPage = recipient;
