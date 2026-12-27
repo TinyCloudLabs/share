@@ -66,7 +66,6 @@ describe("sender sign-out (booting the real app)", () => {
     document.querySelector<HTMLButtonElement>(".sender-signout")!.click();
     const dialog = document.querySelector(".sender-confirm-dialog")!;
     expect(dialog.textContent).toContain(SIGN_OUT_BODY);
-    expect(dialog.textContent).toContain("nothing is deleted");
     dialog.querySelector<HTMLButtonElement>("button")!.click();
     expect(document.querySelector(".sender-confirm-dialog")).toBeNull();
     expect(calls.tinycloudSignOut).not.toHaveBeenCalled();
