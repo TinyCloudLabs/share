@@ -34,7 +34,7 @@ import puppeteer from "puppeteer";
 import { clickApprove, isSignature, signatureMismatch, signaturesIn } from "./approval-click.mjs";
 import { startCandidateServer } from "./candidate-server.mjs";
 import { QA_MAIL, createInbox, deleteInboxes, deleteInboxesOnStop, openKeyCode, seenMail, shareRecipientCode } from "./qa-mail.mjs";
-import { assertClosed, shareRevoked, startRevoke } from "./revoke-check.mjs";
+import { assertClosed, libraryUnlocked, openLibrary, shareRevoked, startRevoke } from "./revoke-check.mjs";
 import { scrub } from "./smoke-redact.mjs";
 import { walletSummaryRecorder } from "./wallet-summary.mjs";
 
@@ -49,6 +49,8 @@ const ELEVATED_SIGN_IN = {
   cards: ["Unlock encrypted items in a folder named share"],
   required: ["Unlock encrypted items in a folder named share"],
 };
+// Unlocking "All shares" asks to decrypt on the account's whole encryption network, for an hour (src/share/history-unlock.ts).
+const ELEVATED_UNLOCK = { site: new URL(SHARE).host, cards: ["Use your master key to decrypt?"], required: ["Use your master key to decrypt?"] };
 // An addressed link is /s/<26 base32 chars>#v=4&k=<key>; a link-only share does not look like this.
 const ADDRESSED_LINK = /^https:\/\/share\.tinycloud\.xyz\/s\/[a-z2-7]{26}#v=4&k=\S+$/;
 const FAILURE_COPY = /temporarily unavailable|couldn't reach tinycloud|could not be completed|went wrong|session expired|isn't set up|storage isn't ready|didn't go through|couldn't create/i;
@@ -411,6 +413,10 @@ try {
   report.timingsMs.open = since(openStart);
 
   if (!SIGN_OUT_FIRST) {
+    setStage("library-unlock");
+    report.prompts.unlock = 0;
+    await openLibrary(sender);
+    await approveUntil(sender, libraryUnlocked, "unlock", 120_000, ELEVATED_UNLOCK);
     setStage("share-revoke");
     const revokeStart = Date.now();
     report.prompts.revoke = 0;
