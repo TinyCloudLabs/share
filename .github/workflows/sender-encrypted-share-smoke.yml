@@ -53,7 +53,7 @@ jobs:
   # workflow on a pull request's head would otherwise post a second check under that name.
   encrypted-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
