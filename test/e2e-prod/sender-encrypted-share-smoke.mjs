@@ -6,8 +6,9 @@
  * the policy roots are signed by the owner. A brand-new throwaway OpenKey account (email OTP through
  * a private QA mail inbox) signs in to Share, creates the share for a second private inbox, and the
  * recipient opens the link in a clean browser context: asks for a code, reads the 8-digit code from
- * the second inbox, enters it and sees the shared text. Both inboxes' mail is deleted at the end, also
- * when the run is stopped. Everything is production: OpenKey, the owner Node, the registry, the
+ * the second inbox, enters it and sees the shared text. The sender then revokes the share, and in a clean
+ * browser context the link offers no code any more (a SIGN_OUT run stops before this and leaves its share).
+ * Both inboxes' mail is deleted at the end, also when the run is stopped. Everything is production: OpenKey, the owner Node, the registry, the
  * code mail. Nothing about OpenKey is faked.
  *
  *   node test/e2e-prod/sender-encrypted-share-smoke.mjs                 # live https://share.tinycloud.xyz
@@ -33,6 +34,7 @@ import puppeteer from "puppeteer";
 import { clickApprove, isSignature, signatureMismatch, signaturesIn } from "./approval-click.mjs";
 import { startCandidateServer } from "./candidate-server.mjs";
 import { QA_MAIL, createInbox, deleteInboxes, deleteInboxesOnStop, openKeyCode, seenMail, shareRecipientCode } from "./qa-mail.mjs";
+import { assertClosed, shareRevoked, startRevoke } from "./revoke-check.mjs";
 import { scrub } from "./smoke-redact.mjs";
 import { walletSummaryRecorder } from "./wallet-summary.mjs";
 
@@ -407,6 +409,22 @@ try {
     return false;
   }, 120_000, "the shared text to render");
   report.timingsMs.open = since(openStart);
+
+  if (!SIGN_OUT_FIRST) {
+    setStage("share-revoke");
+    const revokeStart = Date.now();
+    report.prompts.revoke = 0;
+    await startRevoke(sender);
+    await approveUntil(sender, shareRevoked, "revoke", 180_000);
+    report.timingsMs.revoke = since(revokeStart);
+    setStage("recipient-revoked");
+    const closed = await (await browser.createBrowserContext()).newPage();
+    recipientPage = closed;
+    const closedPending = track(closed, "recipient-revoked");
+    pending = () => [...senderPending(), ...closedPending()];
+    await assertClosed(closed, link, { heading: "This share is no longer available", nonce });
+    report.revoked = { closedForNewReader: true };
+  }
   report.result = "passed";
   setStage("done");
 } catch (error) {

@@ -4,8 +4,9 @@
  * Signs a brand-new throwaway OpenKey account (email OTP through a private
  * QA mail inbox made for the run, its mail deleted at the end, also when the run is
  * stopped) into Share, creates a link-only share and opens it as a
- * recipient, then reloads Share (the saved session resumes with no approval)
- * and signs out (the saved session is gone). Everything is production:
+ * recipient, then reloads Share (the saved session resumes with no approval),
+ * revokes the share (the link opens nothing in a clean browser context) and
+ * signs out (the saved session is gone). Everything is production:
  * OpenKey, the owner Node, the registry.
  * Unlike the joined gate, nothing about OpenKey is faked.
  *
@@ -32,6 +33,7 @@ import puppeteer from "puppeteer";
 import { clickApprove, isSignature, signatureMismatch, signaturesIn } from "./approval-click.mjs";
 import { startCandidateServer } from "./candidate-server.mjs";
 import { createInbox, deleteInboxes, deleteInboxesOnStop, openKeyCode } from "./qa-mail.mjs";
+import { assertClosed, shareRevoked, startRevoke } from "./revoke-check.mjs";
 import { scrub } from "./smoke-redact.mjs";
 import { walletSummaryRecorder } from "./wallet-summary.mjs";
 
@@ -320,6 +322,19 @@ try {
   report.timingsMs.resume = since(resumeStart);
   assert.equal(report.prompts.resume, 0, `resuming the saved session needed ${report.prompts.resume} OpenKey approvals`);
   assert.equal(signaturesIn(requests, "share-resume"), 0, "resuming the saved session asked OpenKey for a signature");
+
+  setStage("share-revoke");
+  const revokeStart = Date.now();
+  report.prompts.revoke = 0;
+  await startRevoke(sender);
+  await approveUntil(sender, shareRevoked, "revoke", 180_000);
+  report.timingsMs.revoke = since(revokeStart);
+  setStage("recipient-revoked");
+  const closed = await (await browser.createBrowserContext()).newPage();
+  const closedPending = track(closed, "recipient-revoked");
+  pending = () => [...senderPending(), ...closedPending()];
+  await assertClosed(closed, link, { heading: "This share was revoked by its sender", nonce });
+  report.revoked = { closedForNewReader: true };
 
   // Sign-out clears the saved session: the only thing left under the library's prefix is the web SDK's marker that retires the signed-out session
   // (`retired:<address>:<signature>`, written from SDK 3.12 on), and a reload is a plain sign-in.

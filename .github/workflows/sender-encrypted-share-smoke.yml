@@ -8,9 +8,9 @@ name: Sender encrypted share smoke (real OpenKey)
 #
 # Runs on each push to main that changes Share's source, its dependencies, this smoke or this
 # workflow (once Cloudflare Pages has deployed the commit), once a day, and by hand
-# (workflow_dispatch). Each run makes one OpenKey account and one encrypted share link, which stay,
-# and two throwaway inboxes on TinyCloud's QA mail (qa-mail.tinycloud.xyz, TC-3686), whose mail is
-# deleted at the end of the run. A push or
+# (workflow_dispatch). Each run makes one OpenKey account, which stays, one encrypted share, which it
+# revokes at the end (a sign_out run leaves it), and two throwaway inboxes on TinyCloud's QA mail
+# (qa-mail.tinycloud.xyz, TC-3686), whose mail is deleted at the end of the run. A push or
 # scheduled run opens live Share; a manual run with `candidate` builds the dispatched ref and
 # serves that build at https://share.tinycloud.xyz inside the runner's Chrome only.
 on:
