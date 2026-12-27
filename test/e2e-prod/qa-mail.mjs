@@ -84,6 +84,7 @@ export function readMail(raw) {
  * read. True when QA mail has nothing more to give for now; false when a call failed.
  */
 async function collect(inbox) {
+  if (inbox.collect) return inbox.collect();
   for (let read = 0; read < 20; read++) {
     const response = await qaMail(inbox);
     if (response?.status === 204) return true;

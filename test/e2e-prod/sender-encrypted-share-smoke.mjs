@@ -36,6 +36,7 @@ import { startCandidateServer } from "./candidate-server.mjs";
 import { QA_MAIL, createInbox, deleteInboxes, deleteInboxesOnStop, openKeyCode, seenMail, shareRecipientCode } from "./qa-mail.mjs";
 import { assertClosed, libraryUnlocked, openLibrary, shareRevoked, startRevoke } from "./revoke-check.mjs";
 import { scrub } from "./smoke-redact.mjs";
+import { createThrowawayInbox } from "./throwaway-mail.mjs";
 import { walletSummaryRecorder } from "./wallet-summary.mjs";
 
 const SHARE = "https://share.tinycloud.xyz";
@@ -283,7 +284,8 @@ try {
 
   setStage("inbox");
   senderInbox = await makeInbox("share-enc-sender");
-  recipientInbox = await makeInbox("share-enc-recipient");
+  recipientInbox = await createThrowawayInbox();
+  report.recipientMailbox = "temp-mail.io";
 
   setStage("share-load");
   await sender.goto(`${SHARE}/share#/new`, { waitUntil: "domcontentloaded", timeout: 90_000 });
@@ -401,7 +403,7 @@ try {
     used: earlier,
     timeout: 180_000,
     signal: stopMail.signal,
-    onMessage: (message, value) => { report.recipientCode = { messages: (report.recipientCode?.messages ?? 0) + 1, codeFound: value !== undefined, mailAgeSeconds: Math.round((Date.now() - Date.parse(message.createdAt ?? 0)) / 1000), afterMs: since() }; },
+    onMessage: (message, value) => { report.recipientCodeFrom = /verification@credentials\.org/.test(message.from) ? "verification@credentials.org" : "other"; report.recipientCode = { messages: (report.recipientCode?.messages ?? 0) + 1, codeFound: value !== undefined, mailAgeSeconds: Math.round((Date.now() - Date.parse(message.createdAt ?? 0)) / 1000), afterMs: since() }; },
   });
   assert(await submitCode(recipient, code), "the recipient's code field did not take the code");
 
@@ -481,6 +483,7 @@ try {
   report.timingsMs.total = since();
   cleaning = true;
   await deleteBoth();
+  report.throwawayDeleted = await recipientInbox?.remove();
   await browser?.close().catch(() => undefined);
   await server?.close().catch(() => undefined);
   rmSync(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
