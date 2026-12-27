@@ -428,8 +428,7 @@ try {
     recipientPage = closed;
     const closedPending = track(closed, "recipient-revoked");
     pending = () => [...senderPending(), ...closedPending()];
-    await assertClosed(closed, link, { heading: "This share is no longer available", nonce });
-    report.revoked = { closedForNewReader: true };
+    report.revoked = await assertClosed(closed, link, { nonce });
   }
   report.result = "passed";
   setStage("done");

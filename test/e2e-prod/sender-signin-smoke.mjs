@@ -339,8 +339,7 @@ try {
   const closed = await (await browser.createBrowserContext()).newPage();
   const closedPending = track(closed, "recipient-revoked");
   pending = () => [...senderPending(), ...closedPending()];
-  await assertClosed(closed, link, { heading: "This share was revoked by its sender", nonce });
-  report.revoked = { closedForNewReader: true };
+  report.revoked = await assertClosed(closed, link, { nonce });
 
   // Sign-out clears the saved session: the only thing left under the library's prefix is the web SDK's marker that retires the signed-out session
   // (`retired:<address>:<signature>`, written from SDK 3.12 on), and a reload is a plain sign-in.

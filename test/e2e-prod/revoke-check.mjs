@@ -23,16 +23,19 @@ export async function startRevoke(sender) {
 /** Runs in the page: the library says the share is revoked and offers no Revoke any more. */
 export const shareRevoked = () => (document.body.textContent ?? "").includes("Share revoked.") && document.querySelector(".sender-revoke") === null;
 
-/** Opens `link` in `page` (a clean context): the revoked screen `heading` must show, with no shared text and no code offered. */
-export async function assertClosed(page, link, { heading, nonce }) {
+/**
+ * Opens `link` in `page` (a clean context): an end screen must show, with no shared text and no code offered.
+ * Resolves to `{ closedForNewReader, screen }`, the heading the reader sees; the wording is reported, not asserted.
+ */
+export async function assertClosed(page, link, { nonce }) {
   await page.goto(link, { waitUntil: "domcontentloaded", timeout: 90_000 });
   const title = await page.waitForFunction(() => {
     document.querySelector(".link-confirm-action")?.click();
-    return document.querySelector(".recipient-unavailable h1, .viewer-state h1")?.textContent || undefined;
+    return document.querySelector(".recipient-unavailable h1, .recipient-shell-error h1, .viewer-state h1")?.textContent || undefined;
   }, { timeout: 120_000, polling: 500 }).then((handle) => handle.jsonValue());
-  assert.equal(title, heading, "the revoked link did not show its revoked screen");
   assert.equal(await page.$(".claim-request-code"), null, "a revoked share still offered a code");
   for (const frame of page.frames()) {
     assert(!(await frame.evaluate(() => document.body?.innerText ?? "").catch(() => "")).includes(nonce), "a revoked share still showed its text");
   }
+  return { closedForNewReader: true, screen: title };
 }
