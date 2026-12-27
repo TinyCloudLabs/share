@@ -11,7 +11,7 @@ import type { OpenKeyShareSession, ShareTinyCloud } from "./openkey-session.js";
  */
 
 export const SIGN_OUT_TITLE = "Sign out of Share?";
-export const SIGN_OUT_BODY = "This signs you out of Share in this browser. Nothing is deleted, but people may no longer be able to open what you shared by email or with an email domain. Signing in again doesn't fix that; you'd have to share it again. If people still need it, stay signed in.";
+export const SIGN_OUT_BODY = "This signs you out of Share in this browser. Nothing is deleted, and links for anyone keep working. But people may no longer be able to open what you shared by email or with an email domain. Signing in again doesn't fix that; you'd have to share it again. If people still need it, stay signed in.";
 export const SIGN_OUT_NEXT = "To come back you'll sign in with OpenKey again.";
 /** OpenKey confirmed that it ended its sign-in, and with it any renewal lease. */
 export const SIGNED_OUT_NOTICE = "Signed out of Share in this browser. Share's access won't renew.";
