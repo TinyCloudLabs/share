@@ -34,6 +34,10 @@ on:
         description: "The sender signs out before the recipient opens the share (TC-4917)"
         type: boolean
         default: false
+      open_after_key_start:
+        description: "Open the share only once credentials.org lists a signing key that starts at this UTC instant"
+        type: string
+        default: ""
 
 # One run at a time: a run that is waiting starts when the running one ends, and none is cancelled.
 concurrency:
@@ -49,7 +53,7 @@ jobs:
   # workflow on a pull request's head would otherwise post a second check under that name.
   encrypted-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -83,6 +87,7 @@ jobs:
         env:
           SHARE_SMOKE_CANDIDATE: ${{ inputs.candidate && 'dist' || '' }}
           SHARE_SMOKE_SIGN_OUT: ${{ inputs.sign_out && '1' || '' }}
+          SHARE_SMOKE_OPEN_AFTER_KEY_START: ${{ inputs.open_after_key_start }}
           SHARE_SMOKE_ARTIFACT: ${{ runner.temp }}/sender-encrypted-share-smoke.json
           QA_MAIL_ADDRESS_SECRET: ${{ secrets.QA_MAIL_ADDRESS_SECRET }}
           QA_MAIL_READ_TOKEN: ${{ secrets.QA_MAIL_READ_TOKEN }}

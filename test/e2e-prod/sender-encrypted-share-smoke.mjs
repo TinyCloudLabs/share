@@ -38,12 +38,15 @@ import { assertClosed, libraryUnlocked, openLibrary, shareRevoked, startRevoke }
 import { scrub } from "./smoke-redact.mjs";
 import { createThrowawayInbox } from "./throwaway-mail.mjs";
 import { walletSummaryRecorder } from "./wallet-summary.mjs";
+import { issuerKeyStarted } from "./issuer-start.mjs";
 
 const SHARE = "https://share.tinycloud.xyz";
 const OPENKEY = process.env.SHARE_SMOKE_OPENKEY_ORIGIN ?? "https://openkey.so";
 const MAX_SIGNIN_PROMPTS = Number(process.env.SHARE_SMOKE_MAX_SIGNIN_PROMPTS ?? 2);
 const MAX_SHARE_PROMPTS = Number(process.env.SHARE_SMOKE_MAX_SHARE_PROMPTS ?? 1);
 const SIGN_OUT_FIRST = process.env.SHARE_SMOKE_SIGN_OUT === "1";
+// The share is made at once, and opened only when credentials.org signs with the key that starts at this instant.
+const OPEN_AFTER_KEY_START = process.env.SHARE_SMOKE_OPEN_AFTER_KEY_START || undefined;
 // What OpenKey's extra warning (TC-2927) must show at sign-in: the same request as sender-signin-smoke.mjs.
 const ELEVATED_SIGN_IN = {
   site: new URL(SHARE).host,
@@ -379,6 +382,12 @@ try {
     report.signOut = { origin: new URL(retired.url()).origin, recorded: (await retired.json()).recorded === true };
     assert(report.signOut.recorded, "the node did not record the sender's sign-out");
     await sender.waitForSelector("button.auth-button", { timeout: 30_000 });
+    setStage("recipient-open");
+  }
+  if (OPEN_AFTER_KEY_START !== undefined) {
+    setStage("wait-for-key");
+    const madeAt = new Date().toISOString();
+    report.issuerKey = { expectedStart: OPEN_AFTER_KEY_START, shareMadeAt: madeAt, ...await issuerKeyStarted(OPEN_AFTER_KEY_START, { timeout: 45 * 60_000 }) };
     setStage("recipient-open");
   }
   const recipientContext = await browser.createBrowserContext();
