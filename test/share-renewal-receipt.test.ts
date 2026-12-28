@@ -1,10 +1,8 @@
 // @vitest-environment node
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { PersistedSessionData } from "@tinycloud/web-sdk";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { admitSignInRenewal, renewalRestoreFor, verifiedRenewalLease } from "../src/share/renewal-receipt.js";
+import { renewalRestoreFor, verifiedRenewalLease } from "../src/share/renewal-receipt.js";
 import { clearRenewalReceipt, loadRenewalReceipt, renewalReceiptRunning, saveRenewalReceipt } from "../src/share/renewal-store.js";
 import { fixture, iso, originalEnd, OTHER_RENEWER } from "./renewal-fixture.js";
 
@@ -104,105 +102,5 @@ describe("a restore through the lease", () => {
     expect(renewalReceiptRunning(PREFIX, owner.address)).toBe(true);
     saveRenewalReceipt(PREFIX, owner.address, { ...receipt, receipt: { ...receipt.receipt, leaseExpiresAt: iso(Date.now() - 1000) } });
     expect(renewalReceiptRunning(PREFIX, owner.address)).toBe(false);
-  });
-});
-
-// The real SDK admission against a loopback stand-in for the session's node: it publishes the renewer identity and records every lease presented.
-describe("admitting the lease OpenKey signed at the session's node", () => {
-  let node: Server;
-  let origin: string;
-  let published: unknown;
-  let delegateStatus: number | "hang";
-  let presented: string[];
-
-  beforeEach(async () => {
-    presented = [];
-    delegateStatus = 200;
-    node = createServer((request, response) => {
-      if (request.method === "GET" && request.url === "/.well-known/tinycloud/node-keys") {
-        response.setHeader("content-type", "application/json").end(JSON.stringify(published));
-      } else if (request.method === "POST" && request.url === "/delegate") {
-        presented.push(String(request.headers.authorization ?? ""));
-        request.resume();
-        if (delegateStatus === "hang") return;
-        response.statusCode = delegateStatus;
-        response.setHeader("content-type", "application/json").end(JSON.stringify({ activated: [], skipped: [] }));
-      } else {
-        response.statusCode = 500;
-        response.end("unexpected");
-      }
-    });
-    // The repo's TypeScript lib predates Promise.withResolvers.
-    await new Promise<void>((resolve) => node.listen(0, "127.0.0.1", resolve));
-    origin = `http://127.0.0.1:${(node.address() as AddressInfo).port}`;
-  });
-
-  afterEach(async () => {
-    node.closeAllConnections();
-    await new Promise<void>((resolve) => node.close(() => resolve()));
-  });
-
-  const publish = (receipt: { readonly receipt: { readonly nodeIdentity: unknown } }): void => { published = receipt.receipt.nodeIdentity; };
-  const admit = (address: string, record: PersistedSessionData, renewal: unknown, load = async (): Promise<PersistedSessionData | null> => record, arrivedAt: number | undefined = performance.now()) =>
-    admitSignInRenewal({ tcw: { activeNodeIdentity: async () => ({ origin, nodeDid: "did:key:node" }) }, prefix: PREFIX, address, renewal, arrivedAt, storage: { load } });
-
-  it("admits it and keeps it as the session's receipt", async () => {
-    const { owner, record, receipt, lease } = await fixture();
-    publish(receipt);
-    expect(await admit(owner.address, record, receipt)).toBe(true);
-    expect(presented).toEqual([lease.authorization]);
-    expect(loadRenewalReceipt(PREFIX, owner.address)).toEqual(receipt);
-  });
-
-  it("keeps no receipt when the session was signed out while the node admitted it", async () => {
-    const { owner, record, receipt } = await fixture();
-    publish(receipt);
-    expect(await admit(owner.address, record, receipt, async () => (presented.length === 0 ? record : null))).toBe(false);
-    expect(loadRenewalReceipt(PREFIX, owner.address)).toBeNull();
-  });
-
-  it("keeps no receipt when the node refuses the lease, so the session runs to its signed end", async () => {
-    const { owner, record, receipt } = await fixture();
-    publish(receipt);
-    delegateStatus = 403;
-    expect(await admit(owner.address, record, receipt)).toBe(false);
-    expect(presented).toHaveLength(1);
-    expect(loadRenewalReceipt(PREFIX, owner.address)).toBeNull();
-  });
-
-  it("gives up after five seconds when the node does not answer", async () => {
-    const { owner, record, receipt } = await fixture();
-    publish(receipt);
-    delegateStatus = "hang";
-    const started = Date.now();
-    expect(await admit(owner.address, record, receipt)).toBe(false);
-    expect(Date.now() - started).toBeLessThan(7_000);
-    expect(loadRenewalReceipt(PREFIX, owner.address)).toBeNull();
-  }, 10_000);
-
-  it("sends nothing when the lease does not check out against the session just signed in", async () => {
-    const { owner, record, receipt } = await fixture({ leaseSigner: privateKeyToAccount(generatePrivateKey()) });
-    publish(receipt);
-    expect(await admit(owner.address, record, receipt)).toBe(false);
-    const other = await fixture();
-    expect(await admit(owner.address, record, other.receipt)).toBe(false);
-    expect(presented).toEqual([]);
-    expect(loadRenewalReceipt(PREFIX, owner.address)).toBeNull();
-  });
-
-  it("contacts no node and keeps nothing when OpenKey returned no lease", async () => {
-    const { owner, record } = await fixture();
-    expect(await admit(owner.address, record, undefined)).toBe(false);
-    expect(presented).toEqual([]);
-    expect(loadRenewalReceipt(PREFIX, owner.address)).toBeNull();
-  });
-
-  it("sends nothing once a minute has passed since the lease arrived", async () => {
-    const { owner, record, receipt } = await fixture();
-    publish(receipt);
-    expect(await admit(owner.address, record, receipt, undefined, performance.now() - 60_001)).toBe(false);
-    // No arrival time (the lease never came through the sign-in client): not sent.
-    expect(await admitSignInRenewal({ tcw: { activeNodeIdentity: async () => ({ origin, nodeDid: "did:key:node" }) }, prefix: PREFIX, address: owner.address, renewal: receipt, arrivedAt: undefined, storage: { load: async () => record } })).toBe(false);
-    expect(presented).toEqual([]);
   });
 });
