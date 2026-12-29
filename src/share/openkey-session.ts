@@ -543,7 +543,9 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
     // address: the SDK restores the record stored for it, checking its shape and expiry but not comparing the record's
     // own address field, and without asking the node. `restoredSessionRefused` below is what asks the node.
     let signedSession: ClientSession | undefined;
-    if (renewalPrefix !== undefined && leaseRestore !== null) {
+    if (renewalPrefix !== undefined && leaseRestore !== null && leaseRestore.address.toLowerCase() !== owner.address.toLowerCase()) {
+      clearRenewalReceipt(renewalPrefix);
+    } else if (renewalPrefix !== undefined && leaseRestore !== null) {
       let outcome: { status: string; error?: unknown } = { status: "restore-failed" };
       try {
         const renewed = await tinycloud.restoreSessionWithRenewal(leaseRestore.leaseAuthorization, leaseRestore.address);
