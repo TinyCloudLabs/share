@@ -142,15 +142,28 @@ describe("a fresh sign-in is always a finite one", () => {
 });
 
 describe("a reload past the signed end", () => {
-  it("restores through the lease with no OpenKey approval", async () => {
-    saveRenewalReceipt(PREFIX, ADDRESS, LEASE);
-    state.leaseToRestore = { address: ADDRESS, leaseAuthorization: "lease-authorization" };
+  it("signs in for the account chosen in OpenKey", async () => {
+    const savedAddress = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+    saveRenewalReceipt(PREFIX, savedAddress, LEASE);
+    state.leaseToRestore = { address: savedAddress, leaseAuthorization: "lease-authorization" };
+
+    await createTinyCloudClient(await authenticateWithOpenKey(() => undefined), CONFIG, () => undefined);
+
+    expect(state.signIns).toBe(1);
+    expect(state.restores).toEqual([]);
+    expect(hasRenewalReceipt(PREFIX)).toBe(false);
+  });
+
+  it("restores through the lease with no OpenKey approval when the address differs only in case", async () => {
+    const savedAddress = ADDRESS.toLowerCase();
+    saveRenewalReceipt(PREFIX, savedAddress, LEASE);
+    state.leaseToRestore = { address: savedAddress, leaseAuthorization: "lease-authorization" };
     const result = await signInWithManifest({
       manifest: shareManifest, ...SHARE_MANIFEST_SCOPE, config: CONFIG, versionedSignIn: true, renewal: true, persistSession: true, sessionPrefix: PREFIX,
       session: { address: ADDRESS, auth: { address: ADDRESS, keyId: "key-1", keyType: "MANAGED" }, openkey: new OpenKey() } as never,
     });
 
-    expect(state.restores).toEqual([{ lease: "lease-authorization", address: ADDRESS }]);
+    expect(state.restores).toEqual([{ lease: "lease-authorization", address: savedAddress }]);
     expect(state.signIns).toBe(0);
     expect(state.authorized).toHaveLength(0);
     expect(hasRenewalReceipt(PREFIX)).toBe(true);
