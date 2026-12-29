@@ -24,7 +24,7 @@ import { trackWalletApproval } from "./wallet-approval.js";
 import { SIGN_IN_NARROWED } from "./sender-failure.js";
 import { OPENKEY_ORIGIN } from "./openkey-origin.js";
 import { LIBRARY_SESSION_PREFIX } from "./library-session.js";
-import { clearRenewalReceipt, hasRenewalReceipt, leaseFromApproval, RENEWAL_RESTORE_UNAVAILABLE, renewalRestoreEnded, SIGN_IN_RENEWAL_ASK } from "./renewal-store.js";
+import { clearRenewalReceipt, hasRenewalReceipt, RENEWAL_RESTORE_UNAVAILABLE, renewalRestoreEnded } from "./renewal-store.js";
 
 export {
   accountRegistryReadPermissions,
@@ -316,10 +316,9 @@ export interface SignInWithManifestOptions extends ManifestScope {
    */
   readonly versionedSignIn?: boolean;
   /**
-   * With `versionedSignIn` and `persistSession`: ask OpenKey to offer the owner automatic renewal for up to 90 days
-   * (OpenKey shows its renewal box; the ask names no purpose, so the box starts unticked). When the owner leaves it ticked, the lease is checked, admitted by the session's node and
-   * kept with the saved session, and a reload past the signed end restores through it. Without a lease the sign-in is a
-   * finite one. Default false.
+   * With `versionedSignIn` and `persistSession`: a saved session whose owner turned renewal on in an earlier version of
+   * Share still restores through its lease past the signed end, until the lease ends. A fresh sign-in never asks for
+   * renewal and is a finite one, whose length the owner can shorten in OpenKey. Default false.
    */
   readonly renewal?: boolean;
   /**
@@ -475,19 +474,15 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
     const owner = await ensureOpenKey();
     return guardedApproval(() => explicitOpenKeyApproval(owner, request), { kind: "sign", purpose: request.purpose });
   };
-  // The versioned sign-in's OpenKey client. With renewal it also asks OpenKey to offer a lease (OpenKey does so beside
-  // `expiryChangeable`, while its leases are on) and holds what comes back, with the time it arrived, for `admitSignInRenewal`.
+  // The versioned sign-in's OpenKey client. It asks for no renewal: OpenKey ticks what an app asks for, and the library
+  // opens encrypted shares.
   const renewalPrefix = options.renewal === true ? options.sessionPrefix ?? DEFAULT_SESSION_PREFIX : undefined;
-  let approvalOutcome: { readonly renewal: unknown; readonly arrivedAt: number } | undefined;
+  let approvedAfresh = false;
   const versionedClient: OpenKeyAuthorizeTinyCloud = {
     authorizeTinyCloud: async (request, opts) => {
       await ensureOpenKey();
-      if (renewalPrefix === undefined) return provider!.authorizeTinyCloud(request, opts);
-      approvalOutcome = undefined;
-      // `renewal` is on the request type of @openkey/sdk 0.13 and later; the node-sdk client type does not name it.
-      const asked = { ...request, renewal: SIGN_IN_RENEWAL_ASK };
-      const result = await provider!.authorizeTinyCloud(asked, opts);
-      approvalOutcome = { renewal: leaseFromApproval(result), arrivedAt: performance.now() };
+      const result = await provider!.authorizeTinyCloud(request, opts);
+      approvedAfresh = true;
       return result;
     },
   };
@@ -541,7 +536,7 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
     onStatus("Connecting to your encrypted TinyCloud…");
     // Past its signed end, a saved session with a receipt that checks out renews through its lease: no approval, no OpenKey window.
     // It is looked at before the plain restore, which drops the saved session's pointer once the signed end has passed.
-    // The renewal code (and the lease-checking parts of the SDK it pulls in) loads only when a receipt is kept or a lease came back: a dynamic import by design.
+    // The renewal code (and the lease-checking parts of the SDK it pulls in) loads only when a receipt is kept: a dynamic import by design.
     const leaseRestore = renewalPrefix === undefined || !hasRenewalReceipt(renewalPrefix) ? null : await (await import("./renewal-receipt.js")).renewalRestoreFor(renewalPrefix);
     // The provider answers account calls only with this connection's address (for a reopened session, the saved
     // account's), so a fresh sign-in can only sign in as that owner. A saved session is looked up under that same
@@ -577,12 +572,8 @@ export async function signInWithManifest(options: SignInWithManifestOptions): Pr
       await tinycloud.signOut();
       signedSession = await tinycloud.signIn();
     }
-    if (renewalPrefix !== undefined && approvalOutcome !== undefined) {
-      // A fresh sign-in replaced whatever the earlier session held. The lease it came with, if any, is checked, admitted
-      // by the node and kept; with none (OpenKey offers none, or the owner turned renewal off) the sign-in stays finite.
-      clearRenewalReceipt(renewalPrefix);
-      if (approvalOutcome.renewal !== undefined) await (await import("./renewal-receipt.js")).admitSignInRenewal({ tcw: tinycloud, prefix: renewalPrefix, address: session?.address ?? signedSession.address, renewal: approvalOutcome.renewal, arrivedAt: approvalOutcome.arrivedAt });
-    }
+    // A fresh sign-in replaced whatever the earlier session held, its lease too.
+    if (renewalPrefix !== undefined && approvedAfresh) clearRenewalReceipt(renewalPrefix);
     const spaces: Record<string, string> = {};
     for (const name of new Set([...(includeAccountRegistryPermissions ? ["account"] : []), ...hostSpaces])) {
       spaces[name] = await tinycloud.ensureOwnedSpaceHosted(name);
@@ -684,7 +675,6 @@ export async function createTinyCloudClient(
   // Persisted under the library's own prefix for the SDK's sign-in session tier: a reload restores it, with no new
   // approval, until its signed expiry or until the sender signs out (which clears it). A revoked one is refused and
   // replaced by a fresh sign-in.
-  // The renewal ask names no purpose: OpenKey's box starts unticked, as the library opens encrypted shares.
   const { tinycloud } = await signInWithManifest({ manifest: shareManifest, ...SHARE_MANIFEST_SCOPE, config, session, onStatus, sessionPrefix: LIBRARY_SESSION_PREFIX, persistSession: true, expiry: SIGN_IN_SESSION_MS, versionedSignIn: true, renewal: true });
   onStatus("Your encrypted share library is ready.");
   return tinycloud;

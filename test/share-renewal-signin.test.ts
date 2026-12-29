@@ -3,7 +3,7 @@ import { OpenKey } from "@openkey/sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTinyCloudClient, signInWithManifest, SHARE_MANIFEST_SCOPE, shareManifest, SignInOptionError, authenticateWithOpenKey } from "../src/share/openkey-session.js";
 import { forgetLibraryAccount, LIBRARY_SESSION_PREFIX, savedLibraryAccount } from "../src/share/library-session.js";
-import { hasRenewalReceipt, loadRenewalReceipt, RENEWAL_RESTORE_UNAVAILABLE, saveRenewalReceipt, SIGN_IN_RENEWAL_ASK } from "../src/share/renewal-store.js";
+import { hasRenewalReceipt, loadRenewalReceipt, RENEWAL_RESTORE_UNAVAILABLE, saveRenewalReceipt } from "../src/share/renewal-store.js";
 
 const ADDRESS = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
 const PREFIX = LIBRARY_SESSION_PREFIX;
@@ -23,7 +23,6 @@ const state = vi.hoisted(() => ({
   cleanups: 0,
   signedOut: 0,
   restoreResult: "restored" as "restored" | "throws" | "revoked" | "expired-status" | "failed-status" | "lease-expired" | "forbidden" | "unknown-refusal" | "timeout" | "http-503-thrown",
-  admitted: [] as Array<Record<string, unknown>>,
   leaseToRestore: null as null | { address: string; leaseAuthorization: string },
 }));
 
@@ -69,10 +68,9 @@ vi.mock("@tinycloud/web-sdk", () => ({
   },
 }));
 
-// The receipt checks and the node admission are covered with the real SDK in share-renewal-receipt.test.ts.
+// The receipt checks are covered with the real SDK in share-renewal-receipt.test.ts.
 vi.mock("../src/share/renewal-receipt.js", () => ({
   renewalRestoreFor: async () => state.leaseToRestore,
-  admitSignInRenewal: async (input: Record<string, unknown>) => { state.admitted.push(input); return true; },
 }));
 
 const CONFIG = {
@@ -92,19 +90,19 @@ beforeEach(() => {
   state.restores.length = 0;
   state.cleanups = 0;
   state.signedOut = 0;
-  state.admitted.length = 0;
   state.restoreResult = "restored";
   state.leaseToRestore = null;
   state.answer = signed();
   localStorage.clear();
 });
 
-describe("the library sign-in asks OpenKey for a renewal lease", () => {
-  it("sends the 90-day ask with no purpose (so OpenKey's box starts unticked) and lets the owner change the expiry", async () => {
+describe("the library sign-in", () => {
+  it("asks OpenKey for no renewal, whose box would start ticked, and lets the owner change the expiry", async () => {
     await createTinyCloudClient(await authenticateWithOpenKey(() => undefined), CONFIG, () => undefined);
 
-    expect(state.authorized[0]).toMatchObject({ protocolVersion: 1, renewal: SIGN_IN_RENEWAL_ASK });
-    expect((state.authorized[0] as { renewal?: unknown }).renewal).toEqual({ version: 1, leaseLifetimeSeconds: 90 * 86_400 });
+    expect(state.authorized).toHaveLength(1);
+    expect(state.authorized[0]).toMatchObject({ protocolVersion: 1 });
+    expect(state.authorized[0]).not.toHaveProperty("renewal");
     const openkey = state.clients[0]!.config.openkey as { mode: string; expiryChangeable: boolean; maxExpiresAt: () => number };
     expect(openkey.mode).toBe("iframe");
     expect(openkey.expiryChangeable).toBe(true);
@@ -126,42 +124,20 @@ describe("the library sign-in asks OpenKey for a renewal lease", () => {
   });
 });
 
-describe("with OpenKey's leases off (no lease comes back)", () => {
-  it("signs in as a finite session and keeps no receipt, for a result without renewal fields", async () => {
+describe("a fresh sign-in is always a finite one", () => {
+  it("keeps no receipt, also not the earlier session's", async () => {
     saveRenewalReceipt(PREFIX, ADDRESS, LEASE);
     await expect(createTinyCloudClient(await authenticateWithOpenKey(() => undefined), CONFIG, () => undefined)).resolves.toBeDefined();
 
     expect(state.signIns).toBe(1);
-    expect(state.admitted).toEqual([]);
-    // The earlier session's receipt does not outlive the fresh sign-in.
     expect(hasRenewalReceipt(PREFIX)).toBe(false);
   });
 
-  it("signs in as a finite session when the owner chose finite", async () => {
-    state.answer = signed({ renewalChoice: "finite" });
-    await expect(createTinyCloudClient(await authenticateWithOpenKey(() => undefined), CONFIG, () => undefined)).resolves.toBeDefined();
-
-    expect(state.admitted).toEqual([]);
-    expect(hasRenewalReceipt(PREFIX)).toBe(false);
-  });
-
-  it("does not use a lease that came without the owner's choice", async () => {
-    state.answer = signed({ renewal: LEASE });
-    await createTinyCloudClient(await authenticateWithOpenKey(() => undefined), CONFIG, () => undefined);
-
-    expect(state.admitted).toEqual([]);
-  });
-});
-
-describe("when the owner turns renewal on", () => {
-  it("hands the lease OpenKey signed to its checks and admission, with the account and the time it arrived", async () => {
+  it("does not keep a lease that OpenKey sends unasked", async () => {
     state.answer = signed({ renewalChoice: "leased", renewal: LEASE });
-    const before = performance.now();
     await createTinyCloudClient(await authenticateWithOpenKey(() => undefined), CONFIG, () => undefined);
 
-    expect(state.admitted).toHaveLength(1);
-    expect(state.admitted[0]).toMatchObject({ prefix: PREFIX, address: ADDRESS, renewal: LEASE });
-    expect(state.admitted[0]!.arrivedAt as number).toBeGreaterThanOrEqual(before);
+    expect(hasRenewalReceipt(PREFIX)).toBe(false);
   });
 });
 

@@ -1,6 +1,7 @@
 /**
- * The renewal receipt of the library session on this device: the owner-signed lease OpenKey returned at sign-in,
- * kept beside the session the SDK saved (same prefix). It is trusted for nothing until `renewal-receipt.ts` checks
+ * The renewal receipt of the library session on this device: the owner-signed lease OpenKey returned at a sign-in that
+ * still asked for renewal, kept beside the session the SDK saved (same prefix). Share no longer asks, so no new receipt
+ * is written; one already kept works until its lease ends. It is trusted for nothing until `renewal-receipt.ts` checks
  * it against the saved session record. No SDK imports, so the page can ask whether a session may still renew
  * before OpenKey or the SDK load.
  */
@@ -49,18 +50,6 @@ export function renewalReceiptRunning(prefix: string, address: string, storage?:
 /** Removes the receipt. Never throws. */
 export function clearRenewalReceipt(prefix: string, storage?: Pick<Storage, "removeItem">): void {
   try { (storage ?? window.localStorage).removeItem(receiptKey(prefix)); } catch { /* Blocked storage holds nothing to remove. */ }
-}
-
-/**
- * What Share asks OpenKey to offer: renewal for up to 90 days. It names no purpose, so OpenKey's box starts unticked
- * (the library sign-in opens encrypted shares; renewal is the owner's choice, never the default).
- */
-export const SIGN_IN_RENEWAL_ASK = { version: 1, leaseLifetimeSeconds: 90 * 24 * 60 * 60 } as const;
-
-/** The lease receipt in an `authorizeTinyCloud` result, only when the owner left renewal on (`renewalChoice: "leased"`); otherwise undefined. Unverified. */
-export function leaseFromApproval(result: unknown): unknown {
-  if (typeof result !== "object" || result === null || !("renewalChoice" in result) || result.renewalChoice !== "leased") return undefined;
-  return "renewal" in result ? result.renewal : undefined;
 }
 
 /** True when any receipt is kept under `prefix`. A page without one loads none of the renewal code. */
