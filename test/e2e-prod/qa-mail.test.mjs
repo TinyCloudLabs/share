@@ -23,7 +23,7 @@ globalThis.fetch = async (input, { method = "GET", headers = {} } = {}) => {
   worker.queue.splice(index, 1);
   return new Response(null, { status: 204 });
 };
-const { createInbox, deleteInboxes, openKeyCode, readMail, seenMail, waitForMail } = await import("./qa-mail.mjs");
+const { createInbox, deleteInboxes, openKeyCode, readMail, seenMail, shareRecipientCode, shareRecipientCodeIn, waitForMail } = await import("./qa-mail.mjs");
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const mime = (lines) => Buffer.from(lines.join("\r\n"));
@@ -95,6 +95,132 @@ test("a raw message gives its decoded subject, its date and the text of its part
   assert.equal(share.subject, "Your code — TinyCloud Share");
   assert.deepEqual([...share.text.matchAll(/(?<!\d)\d{8}(?!\d)/g)].map((match) => match[0]), ["12345678"]);
   assert.doesNotMatch(share.text, /<|&amp;/);
+});
+
+test("shareRecipientCodeIn extracts only the single eight-digit code on the literal OpenCredentials line", () => {
+  const detail = "Email address: tcqa+share-enc-recipient-aabbccddeeff-12345678@qa-mail.tinycloud.xyz";
+  assert.equal(shareRecipientCodeIn("Your OpenCredentials verification code is 87654321 (expires in 5 minutes)."), "87654321");
+  assert.equal(shareRecipientCodeIn("\r\n\r\nYour OpenCredentials verification code is 13572468 (expires in 1 minute). \t\r\n\r\n"), "13572468");
+  assert.equal(shareRecipientCodeIn("\n\nYour OpenCredentials verification code is 24681357 (expires in 5 minutes).\n\n"), "24681357");
+  assert.equal(shareRecipientCodeIn(`Your OpenCredentials verification code is 87654321 (expires in 5 minutes).\n\n${detail}`), "87654321");
+  assert.equal(
+    shareRecipientCodeIn("Your OpenCredentials verification code is 87654321 (expires in 5 minutes).\nYour OpenCredentials verification code is 87654321 (expires in 5 minutes)."),
+    "87654321",
+  );
+
+  assert.equal(shareRecipientCodeIn("No code here."), undefined);
+  assert.equal(shareRecipientCodeIn("Your OpenCredentials verification code is 123456 (expires in 5 minutes)."), undefined);
+  assert.equal(shareRecipientCodeIn("Your OpenCredentials verification code is 123456789 (expires in 5 minutes)."), undefined);
+  assert.equal(shareRecipientCodeIn("<p>87654321</p>"), undefined);
+  assert.equal(
+    shareRecipientCodeIn(readMail(mime(["Subject: Your email verification code", "Content-Type: text/html; charset=utf-8", "", "<p>87654321</p>"])).text),
+    undefined,
+  );
+  assert.equal(
+    shareRecipientCodeIn("Your OpenCredentials verification code is 11111111 (expires in 5 minutes).\nYour OpenCredentials verification code is 22222222 (expires in 5 minutes)."),
+    undefined,
+  );
+  assert.equal(shareRecipientCodeIn(detail), undefined);
+});
+
+test("the Share inbox takes the OpenCredentials code, not eight digits in the recipient address", async () => {
+  const inbox = createInbox("share-enc-recipient");
+  const otherNumber = "12345678";
+  const code = "87654321";
+  const detail = `Email address: tcqa+share-enc-recipient-aabbccddeeff-${otherNumber}@qa-mail.tinycloud.xyz`;
+  worker.queue.push({
+    id: id(10),
+    recipient: inbox.address,
+    raw: mime(["Subject: Your email credential was created", "", `Reference ${otherNumber}`]),
+  }, {
+    id: id(11),
+    recipient: inbox.address,
+    raw: mime([
+      "Subject: Your email verification code",
+      'Content-Type: multipart/alternative; boundary="code-mail"',
+      "",
+      "--code-mail",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      `Your OpenCredentials verification code is ${code} (expires in 5 minutes).`,
+      "",
+      detail,
+      "--code-mail",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      `<div>${code} · Your email verification code (expires in 5 min)</div><p>${code}</p><p>${detail}</p>`,
+      "--code-mail--",
+      "",
+    ]),
+  });
+  assert.equal(await shareRecipientCode(inbox, { timeout: 100 }), code);
+});
+
+test("shareRecipientCode handles blank lines, CRLF/LF, trailing spaces, and singular minute", async () => {
+  const crlfInbox = createInbox("share-enc-recipient");
+  worker.queue.push({
+    id: id(40),
+    recipient: crlfInbox.address,
+    raw: mime([
+      "Subject: your email verification code",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "",
+      "Your OpenCredentials verification code is 13572468 (expires in 1 minute). \t",
+      "",
+    ]),
+  });
+  assert.equal(await shareRecipientCode(crlfInbox, { timeout: 100 }), "13572468");
+
+  const lfInbox = createInbox("share-enc-recipient");
+  worker.queue.push({
+    id: id(41),
+    recipient: lfInbox.address,
+    raw: Buffer.from([
+      "Subject: Your email verification code",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "",
+      "Your OpenCredentials verification code is 24681357 (expires in 5 minutes).",
+      "",
+    ].join("\n")),
+  });
+  assert.equal(await shareRecipientCode(lfInbox, { timeout: 100 }), "24681357");
+});
+
+test("shareRecipientCode inspects malformed matching-subject mail without consuming it and skips wrong-subject mail", async () => {
+  const inbox = createInbox("share-enc-recipient");
+  const malformedIds = [id(42), id(43), id(44), id(45), id(46)];
+  const wrongSubjectId = id(47);
+  worker.queue.push(
+    { id: id(42), recipient: inbox.address, raw: mime(["Subject: Your email verification code", "", "No code here."]) },
+    { id: id(43), recipient: inbox.address, raw: mime(["Subject: Your email verification code", "", "Your OpenCredentials verification code is 123456 (expires in 5 minutes)."]) },
+    { id: id(44), recipient: inbox.address, raw: mime(["Subject: Your email verification code", "", "Your OpenCredentials verification code is 123456789 (expires in 5 minutes)."]) },
+    { id: id(45), recipient: inbox.address, raw: mime(["Subject: Your email verification code", "Content-Type: text/html; charset=utf-8", "", "<p>87654321</p>"]) },
+    { id: id(46), recipient: inbox.address, raw: mime(["Subject: Your email verification code", "", "Your OpenCredentials verification code is 11111111 (expires in 5 minutes).", "Your OpenCredentials verification code is 22222222 (expires in 5 minutes)."]) },
+    { id: wrongSubjectId, recipient: inbox.address, raw: mime(["Subject: Re: Your email verification code", "", "Your OpenCredentials verification code is 87654321 (expires in 5 minutes)."]) },
+  );
+  const used = new Set();
+  const seen = [];
+  await assert.rejects(
+    shareRecipientCode(inbox, {
+      used,
+      timeout: 100,
+      onMessage: (message, value) => { seen.push({ id: message.id, codeFound: value !== undefined }); },
+    }),
+    /no recipient code arrived in the test inbox/,
+  );
+  assert.deepEqual(worker.queue.filter((entry) => entry.recipient === inbox.address), []);
+  assert.deepEqual(inbox.messages.map((message) => message.id).sort(), [...malformedIds, wrongSubjectId].sort());
+  assert.deepEqual([...new Set(seen.map((entry) => entry.id))].sort(), malformedIds.slice().sort());
+  assert.equal(seen.every((entry) => entry.codeFound === false), true);
+  assert.equal(seen.some((entry) => entry.id === wrongSubjectId), false);
+  assert.equal(used.size, 0);
+  assert.equal(
+    await waitForMail(inbox, { subject: /^Re: Your email verification code$/i, extract: shareRecipientCodeIn, used, timeout: 100 }),
+    "87654321",
+  );
+  assert.deepEqual([...used], [wrongSubjectId]);
 });
 
 test("waitForMail takes the newest unused matching mail, marks it used, and deletes what it read from QA mail", async () => {

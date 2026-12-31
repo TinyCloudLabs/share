@@ -30,7 +30,7 @@ import { join, resolve } from "node:path";
 import puppeteer from "puppeteer";
 import { clickApprove, isSignature, signatureMismatch, signaturesIn } from "./approval-click.mjs";
 import { startCandidateServer } from "./candidate-server.mjs";
-import { QA_MAIL, createInbox, deleteInboxes, deleteInboxesOnStop, openKeyCode, seenMail, waitForMail } from "./qa-mail.mjs";
+import { QA_MAIL, createInbox, deleteInboxes, deleteInboxesOnStop, openKeyCode, seenMail, shareRecipientCode } from "./qa-mail.mjs";
 import { scrub } from "./smoke-redact.mjs";
 import { walletSummaryRecorder } from "./wallet-summary.mjs";
 
@@ -374,12 +374,9 @@ try {
   await recipient.waitForSelector(".claim-request-code", { timeout: 120_000 });
   const earlier = await seenMail(recipientInbox);
   await recipient.click(".claim-request-code");
-  const code = await waitForMail(recipientInbox, {
-    subject: /code/i,
-    extract: (text) => { const codes = new Set([...text.matchAll(/(?<!\d)(\d{8})(?!\d)/g)].map((match) => match[1])); return codes.size === 1 ? [...codes][0] : undefined; },
+  const code = await shareRecipientCode(recipientInbox, {
     used: earlier,
     timeout: 180_000,
-    failure: "no recipient code arrived in the test inbox",
     signal: stopMail.signal,
     onMessage: (message, value) => { report.recipientCode = { messages: (report.recipientCode?.messages ?? 0) + 1, codeFound: value !== undefined, mailAgeSeconds: Math.round((Date.now() - Date.parse(message.createdAt ?? 0)) / 1000), afterMs: since() }; },
   });

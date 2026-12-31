@@ -145,6 +145,21 @@ export function openKeyCodeIn(text) {
 export const openKeyCode = (inbox, options = {}) =>
   waitForMail(inbox, { subject: /openkey/i, extract: openKeyCodeIn, failure: "no OpenKey code arrived in the test inbox", ...options });
 
+/** The single eight-digit code on the literal OpenCredentials verification-code line in decoded message text (not unrelated digits in the recipient address or surrounding text). */
+export function shareRecipientCodeIn(text) {
+  const codes = new Set([...text.matchAll(/^Your OpenCredentials verification code is (\d{8}) \(expires in \d+ minutes?\)\.[ \t\r]*$/gm)].map((match) => match[1]));
+  return codes.size === 1 ? [...codes][0] : undefined;
+}
+
+/** The next recipient verification code for an addressed Share. */
+export const shareRecipientCode = (inbox, options = {}) =>
+  waitForMail(inbox, {
+    subject: /^Your email verification code$/i,
+    extract: shareRecipientCodeIn,
+    failure: "no recipient code arrived in the test inbox",
+    ...options,
+  });
+
 let deleting;
 /** Deletes the mail still queued for every inbox made here (once; later calls share the result): `{ deleted, total }` counts inboxes. */
 export function deleteInboxes() {
