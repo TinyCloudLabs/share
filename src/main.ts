@@ -43,6 +43,8 @@ if (viewerRoot !== null) {
   purgeLegacyReceiverStorage();
   // ...and the sign-ins the retired app runner left in this browser.
   clearRetiredAppSignIns();
+  const copyrightYear = document.querySelector<HTMLElement>("#copyright-year");
+  if (copyrightYear) copyrightYear.textContent = String(new Date().getFullYear());
   void loadViewerStyles();
   void bootRecipient(viewerRoot, captured);
   // A second share opened by hash-only navigation doesn't reload this module:
