@@ -20,6 +20,9 @@ purgeLegacyReceiverStorage();
 // ...and the sign-ins the retired app runner left in this browser.
 clearRetiredAppSignIns();
 
+const copyrightYear = document.querySelector<HTMLElement>("#copyright-year");
+if (copyrightYear) copyrightYear.textContent = String(new Date().getFullYear());
+
 const LIBRARY_ROUTE = "#/library";
 const COMPOSER_ROUTE = "#/new";
 
